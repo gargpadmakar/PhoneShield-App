@@ -1,6 +1,8 @@
 package com.padmakar.phonesehield
 
 import com.padmakar.phonesehield.domain.model.AppUsageRecord
+import com.padmakar.phonesehield.domain.model.CameraMonitoringAvailability
+import com.padmakar.phonesehield.domain.model.CaptureStatus
 import com.padmakar.phonesehield.domain.model.DateRangeFilter
 import com.padmakar.phonesehield.domain.model.DetectionMethod
 import com.padmakar.phonesehield.domain.model.EventSeverity
@@ -27,9 +29,11 @@ import java.time.ZoneId
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -100,6 +104,13 @@ class FakeSecurityRepository : SecurityRepository {
 
     override fun observeIntruderPhotos(): Flow<List<IntruderPhoto>> = photosFlow
 
+    override fun observeUnlockAndCaptureEvents(): Flow<List<SecurityEvent>> =
+        eventsFlow.map { list ->
+            list.filter {
+                it.eventType == EventType.DEVICE_UNLOCK || it.eventType == EventType.INTRUDER_CAPTURE
+            }.sortedByDescending { it.timestampMillis }
+        }
+
     override fun observePhotoById(photoId: Long): Flow<IntruderPhoto?> =
         photosFlow.map { list -> list.firstOrNull { it.id == photoId } }
 
@@ -124,7 +135,13 @@ class FakeSecurityRepository : SecurityRepository {
     ): Pair<Long, Long> {
         val eventId = nextEventId++
         val photoId = nextPhotoId++
-        eventsFlow.value = eventsFlow.value + event.copy(id = eventId, relatedPhotoId = photoId)
+        eventsFlow.value = eventsFlow.value + event.copy(
+            id = eventId,
+            relatedPhotoId = photoId,
+            captureStatus = CaptureStatus.CAPTURED,
+            captureFailureReason = null,
+            photoPath = photo.filePath,
+        )
         photosFlow.value = photosFlow.value + photo.copy(id = photoId, eventId = eventId)
         return photoId to eventId
     }
@@ -176,12 +193,40 @@ class FakeSecurityRepository : SecurityRepository {
     override suspend fun deleteIntruderPhoto(photoId: Long): String? {
         val path = photosFlow.value.firstOrNull { it.id == photoId }?.filePath
         photosFlow.value = photosFlow.value.filterNot { it.id == photoId }
+        eventsFlow.value = eventsFlow.value.map { event ->
+            if (event.relatedPhotoId == photoId) {
+                event.copy(
+                    relatedPhotoId = null,
+                    photoPath = null,
+                    captureStatus = CaptureStatus.PHOTO_UNAVAILABLE,
+                    captureFailureReason = "Photo deleted by user from Intruder Vault.",
+                )
+            } else {
+                event
+            }
+        }
         return path
     }
 
     override suspend fun deleteAllIntruderPhotos(): List<String> {
         val paths = photosFlow.value.map { it.filePath }
         photosFlow.value = emptyList()
+        eventsFlow.value = eventsFlow.value.map { event ->
+            if (event.relatedPhotoId != null || event.photoPath != null) {
+                event.copy(
+                    relatedPhotoId = null,
+                    photoPath = null,
+                    captureStatus = if (event.captureStatus == CaptureStatus.CAPTURED) {
+                        CaptureStatus.PHOTO_UNAVAILABLE
+                    } else {
+                        event.captureStatus
+                    },
+                    captureFailureReason = "All intruder vault photos deleted by user.",
+                )
+            } else {
+                event
+            }
+        }
         return paths
     }
 
@@ -258,6 +303,14 @@ class FakePreferencesRepository : PreferencesRepository {
         prefsFlow.value = prefsFlow.value.copy(intruderCaptureConsent = granted)
     }
 
+    override suspend fun setUnlockPhotoMonitoringEnabled(enabled: Boolean) {
+        prefsFlow.value = prefsFlow.value.copy(unlockPhotoMonitoringEnabled = enabled)
+    }
+
+    override suspend fun setCaptureCooldownSeconds(seconds: Int) {
+        prefsFlow.value = prefsFlow.value.copy(captureCooldownSeconds = seconds.coerceIn(5, 3600))
+    }
+
     override suspend fun setFailedUnlockThreshold(threshold: Int) {
         prefsFlow.value = prefsFlow.value.copy(failedUnlockThreshold = threshold)
     }
@@ -274,11 +327,12 @@ class FakePreferencesRepository : PreferencesRepository {
 class SecurityRepositoryAndUseCasesTest {
 
     @Test
-    fun `dashboard overview reflects real monitoring and permission readiness`() = runTest {
+    fun `dashboard overview reflects real monitoring, camera FGS, and permission readiness`() = runTest {
         val securityRepo = FakeSecurityRepository()
         val prefsRepo = FakePreferencesRepository()
         securityRepo.updateMonitoringStarted(1_000L)
         prefsRepo.setIntruderCaptureConsent(true)
+        prefsRepo.setUnlockPhotoMonitoringEnabled(true)
 
         val permsFlow = MutableStateFlow(
             PermissionReadinessSnapshot(
@@ -292,7 +346,7 @@ class SecurityRepositoryAndUseCasesTest {
         )
 
         val useCase = ObserveDashboardOverviewUseCase(securityRepo, prefsRepo)
-        val overview = useCase(permsFlow).first()
+        val overview = useCase(permsFlow, flowOf(true)).first()
 
         val monitorModule = overview.modules.first { it.id == "monitoring_service" }
         val adminModule = overview.modules.first { it.id == "device_admin" }
@@ -303,6 +357,38 @@ class SecurityRepositoryAndUseCasesTest {
         assertEquals(ModuleReadinessState.ACTIVE, adminModule.readiness)
         assertEquals(ModuleReadinessState.ACTIVE, cameraModule.readiness)
         assertEquals(ModuleReadinessState.STANDBY, usageModule.readiness)
+        assertEquals(CameraMonitoringAvailability.READY_FOREGROUND_SERVICE, overview.cameraAvailability)
+    }
+
+    @Test
+    fun `deleting photo clears event photoPath and marks event photo unavailable cleanly`() = runTest {
+        val securityRepo = FakeSecurityRepository()
+        val (photoId, _) = securityRepo.recordIntruderPhotoWithEvent(
+            photo = IntruderPhoto(
+                filePath = "/private/unlock_123.jpg",
+                triggerReason = "Device Unlocked",
+                failedAttemptsCount = 0,
+                capturedWithConsent = true,
+                timestampMillis = 5_000L,
+            ),
+            event = SecurityEvent(
+                title = "Device Unlocked",
+                description = "User present",
+                eventType = EventType.DEVICE_UNLOCK,
+                severity = EventSeverity.INFO,
+                sourceModule = "ScreenAndUnlockReceiver",
+                timestampMillis = 5_000L,
+            ),
+        )
+
+        val deletedPath = securityRepo.deleteIntruderPhoto(photoId)
+        assertEquals("/private/unlock_123.jpg", deletedPath)
+        assertEquals(0, securityRepo.photosFlow.value.size)
+
+        val updatedEvent = securityRepo.observeUnlockAndCaptureEvents().first().single()
+        assertNull(updatedEvent.relatedPhotoId)
+        assertNull(updatedEvent.photoPath)
+        assertEquals(CaptureStatus.PHOTO_UNAVAILABLE, updatedEvent.captureStatus)
     }
 
     @Test

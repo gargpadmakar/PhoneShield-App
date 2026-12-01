@@ -92,11 +92,59 @@ interface SecurityEventDao {
     )
     suspend fun getSuspiciousEventsCount(): Int
 
+    @Query(
+        """
+        SELECT * FROM security_events
+        WHERE eventType IN ('DEVICE_UNLOCK', 'INTRUDER_CAPTURE')
+        ORDER BY timestampMillis DESC
+        """
+    )
+    fun observeUnlockAndCaptureEvents(): Flow<List<SecurityEventEntity>>
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertEvent(event: SecurityEventEntity): Long
 
-    @Query("UPDATE security_events SET relatedPhotoId = :photoId WHERE id = :eventId")
-    suspend fun updateRelatedPhotoId(eventId: Long, photoId: Long)
+    @Query(
+        """
+        UPDATE security_events
+        SET relatedPhotoId = :photoId,
+            photoPath = :photoPath,
+            captureStatus = 'CAPTURED',
+            captureFailureReason = NULL
+        WHERE id = :eventId
+        """
+    )
+    suspend fun updatePhotoAssociation(eventId: Long, photoId: Long, photoPath: String)
+
+    @Query(
+        """
+        UPDATE security_events
+        SET relatedPhotoId = NULL,
+            photoPath = NULL,
+            captureStatus = 'PHOTO_UNAVAILABLE',
+            captureFailureReason = :reason
+        WHERE relatedPhotoId = :photoId
+        """
+    )
+    suspend fun clearPhotoReferenceByPhotoId(photoId: Long, reason: String)
+
+    @Query(
+        """
+        UPDATE security_events
+        SET relatedPhotoId = NULL,
+            photoPath = NULL,
+            captureStatus = CASE
+                WHEN captureStatus = 'CAPTURED' THEN 'PHOTO_UNAVAILABLE'
+                ELSE captureStatus
+            END,
+            captureFailureReason = CASE
+                WHEN relatedPhotoId IS NOT NULL OR photoPath IS NOT NULL THEN :reason
+                ELSE captureFailureReason
+            END
+        WHERE relatedPhotoId IS NOT NULL OR photoPath IS NOT NULL
+        """
+    )
+    suspend fun clearAllPhotoReferences(reason: String)
 
     @Query("UPDATE security_events SET isAcknowledged = 1 WHERE id = :eventId")
     suspend fun acknowledgeEvent(eventId: Long)

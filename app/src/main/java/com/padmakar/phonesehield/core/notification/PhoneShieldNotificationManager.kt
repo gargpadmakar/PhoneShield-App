@@ -45,7 +45,7 @@ class PhoneShieldNotificationManager @Inject constructor(
         notificationManager.createNotificationChannel(alertsChannel)
     }
 
-    fun buildMonitoringNotification(): Notification {
+    fun buildMonitoringNotification(isCameraMonitoringActive: Boolean = false): Notification {
         ensureChannelsCreated()
         val openAppIntent = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
@@ -67,10 +67,17 @@ class PhoneShieldNotificationManager @Inject constructor(
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
 
+        val contentText = if (isCameraMonitoringActive) {
+            "Monitoring screen/unlock events • Front-camera unlock capture armed (OS rules apply)."
+        } else {
+            "Listening for screen ON/OFF and device unlock broadcasts."
+        }
+
         return NotificationCompat.Builder(context, CHANNEL_MONITORING_STATUS)
             .setSmallIcon(R.drawable.ic_launcher_foreground)
             .setContentTitle("PhoneShield Monitoring Active")
-            .setContentText("Listening for screen ON/OFF and device unlock broadcasts.")
+            .setContentText(contentText)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(contentText))
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setContentIntent(contentPendingIntent)

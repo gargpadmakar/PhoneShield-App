@@ -3,6 +3,7 @@ package com.padmakar.phonesehield.data.local.entity
 import androidx.room.Entity
 import androidx.room.Index
 import androidx.room.PrimaryKey
+import com.padmakar.phonesehield.domain.model.CaptureStatus
 import com.padmakar.phonesehield.domain.model.DetectionMethod
 import com.padmakar.phonesehield.domain.model.EventSeverity
 import com.padmakar.phonesehield.domain.model.EventType
@@ -24,6 +25,9 @@ data class SecurityEventEntity(
     val sourceModule: String,
     val timestampMillis: Long,
     val relatedPhotoId: Long? = null,
+    val captureStatus: CaptureStatus? = null,
+    val captureFailureReason: String? = null,
+    val photoPath: String? = null,
     val metadataNote: String? = null,
     val isAcknowledged: Boolean = false,
 )

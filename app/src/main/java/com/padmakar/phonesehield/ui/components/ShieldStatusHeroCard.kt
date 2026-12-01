@@ -6,6 +6,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -40,6 +42,7 @@ import com.padmakar.phonesehield.ui.theme.LocalSecurityColors
 import com.padmakar.phonesehield.ui.theme.TextIcePrimary
 import com.padmakar.phonesehield.ui.theme.TextSlateSecondary
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ShieldStatusHeroCard(
     summary: SecuritySummary,
@@ -47,6 +50,7 @@ fun ShieldStatusHeroCard(
     monitoringDurationMillis: Long,
     onToggleMonitoring: () -> Unit,
     modifier: Modifier = Modifier,
+    isCameraFgsActive: Boolean = false,
 ) {
     val securityColors = LocalSecurityColors.current
     val hasAlert = summary.hasSuspiciousActivity
@@ -63,6 +67,8 @@ fun ShieldStatusHeroCard(
     }
     val statusSubtitle = when {
         hasAlert -> "${summary.suspiciousEventsCount} suspicious events • ${summary.unreviewedPhotoCount} unreviewed photos"
+        isMonitoringActive && isCameraFgsActive ->
+            "Foreground service + front-camera unlock FGS active (subject to Android OS constraints)."
         isMonitoringActive -> "Foreground service listening for Screen ON/OFF and Unlock broadcasts."
         else -> "Start monitoring to record real-time screen & unlock broadcasts."
     }
@@ -101,27 +107,41 @@ fun ShieldStatusHeroCard(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(20.dp),
+                    .padding(18.dp),
                 verticalArrangement = Arrangement.spacedBy(14.dp),
             ) {
-                Row(
+                FlowRow(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    StatusBadge(
-                        label = when {
-                            hasAlert -> "Alert Review"
-                            isMonitoringActive -> "Live Guard"
-                            else -> "Standby"
-                        },
-                        tone = when {
-                            hasAlert -> BadgeTone.DANGER
-                            isMonitoringActive -> BadgeTone.SUCCESS
-                            else -> BadgeTone.STANDBY
-                        },
-                        testTag = "hero_status_badge",
-                    )
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        StatusBadge(
+                            label = when {
+                                hasAlert -> "Alert Review"
+                                isMonitoringActive -> "Live Guard"
+                                else -> "Standby"
+                            },
+                            tone = when {
+                                hasAlert -> BadgeTone.DANGER
+                                isMonitoringActive -> BadgeTone.SUCCESS
+                                else -> BadgeTone.STANDBY
+                            },
+                            testTag = "hero_status_badge",
+                        )
+                        if (isMonitoringActive && isCameraFgsActive) {
+                            StatusBadge(
+                                label = "Front Cam FGS",
+                                tone = BadgeTone.INFO,
+                                showDot = false,
+                                testTag = "hero_camera_fgs_badge",
+                            )
+                        }
+                    }
+
                     Text(
                         text = "DURATION ${formatMonitoringDuration(monitoringDurationMillis)}",
                         style = MaterialTheme.typography.labelMedium,
@@ -132,18 +152,18 @@ fun ShieldStatusHeroCard(
 
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(16.dp),
+                    horizontalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
                     Box(
                         modifier = Modifier
-                            .size(56.dp)
+                            .size(54.dp)
                             .clip(CircleShape)
                             .background(accentColor.copy(alpha = 0.16f)),
                         contentAlignment = Alignment.Center,
                     ) {
                         Box(
                             modifier = Modifier
-                                .size(42.dp)
+                                .size(40.dp)
                                 .clip(CircleShape)
                                 .background(accentColor.copy(alpha = 0.24f)),
                             contentAlignment = Alignment.Center,
@@ -156,7 +176,7 @@ fun ShieldStatusHeroCard(
                                 },
                                 contentDescription = statusTitle,
                                 tint = accentColor,
-                                modifier = Modifier.size(25.dp),
+                                modifier = Modifier.size(24.dp),
                             )
                         }
                     }
@@ -178,11 +198,11 @@ fun ShieldStatusHeroCard(
                     }
                 }
 
-                Row(
+                FlowRow(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    ) {
                     Text(
                         text = if (summary.lastEventTimestampMillis != null) {
                             "Last log: ${formatSecurityTimestamp(summary.lastEventTimestampMillis)}"
@@ -191,7 +211,7 @@ fun ShieldStatusHeroCard(
                         },
                         style = MaterialTheme.typography.labelSmall,
                         color = TextSlateSecondary,
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier.padding(end = 8.dp),
                     )
 
                     Button(

@@ -2,6 +2,7 @@ package com.padmakar.phonesehield.core.security
 
 import android.Manifest
 import android.app.AppOpsManager
+import android.app.KeyguardManager
 import android.app.admin.DevicePolicyManager
 import android.content.ComponentName
 import android.content.Context
@@ -16,7 +17,9 @@ import android.os.Process
 import android.provider.Settings
 import androidx.biometric.BiometricManager
 import androidx.core.content.ContextCompat
+import com.padmakar.phonesehield.domain.model.CameraMonitoringAvailability
 import com.padmakar.phonesehield.domain.model.PermissionReadinessSnapshot
+import com.padmakar.phonesehield.domain.model.SecurityPreferences
 import com.padmakar.phonesehield.receiver.PhoneShieldDeviceAdminReceiver
 import dagger.hilt.android.qualifiers.ApplicationContext
 import javax.inject.Inject
@@ -58,6 +61,26 @@ class PermissionStatusChecker @Inject constructor(
             isBatteryOptimizationIgnored = isBatteryIgnored,
             isBiometricAvailable = isBiometricAvailable,
         )
+    }
+
+    fun isKeyguardLocked(): Boolean = runCatching {
+        val keyguardManager = context.getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
+        keyguardManager?.isKeyguardLocked == true
+    }.getOrDefault(false)
+
+    fun evaluateCameraMonitoringAvailability(
+        preferences: SecurityPreferences,
+        isServiceRunning: Boolean,
+        isCameraFgsActive: Boolean,
+        snapshot: PermissionReadinessSnapshot = getSnapshot(),
+    ): CameraMonitoringAvailability = when {
+        !preferences.unlockPhotoMonitoringEnabled -> CameraMonitoringAvailability.OPTED_OUT
+        !preferences.intruderCaptureConsent -> CameraMonitoringAvailability.CONSENT_REQUIRED
+        !snapshot.hasFrontCamera -> CameraMonitoringAvailability.FRONT_CAMERA_UNAVAILABLE
+        !snapshot.hasCameraPermission -> CameraMonitoringAvailability.PERMISSION_REQUIRED
+        !isServiceRunning -> CameraMonitoringAvailability.MONITORING_STOPPED
+        !isCameraFgsActive -> CameraMonitoringAvailability.FGS_CAMERA_REBIND_REQUIRED
+        else -> CameraMonitoringAvailability.READY_FOREGROUND_SERVICE
     }
 
     private fun checkHasFrontCamera(): Boolean = runCatching {

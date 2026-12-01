@@ -7,7 +7,9 @@ import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
 import androidx.core.content.ContextCompat
+import com.padmakar.phonesehield.core.camera.UnlockMonitoringCoordinator
 import com.padmakar.phonesehield.core.notification.PhoneShieldNotificationManager
+import com.padmakar.phonesehield.core.security.PermissionStatusChecker
 import com.padmakar.phonesehield.domain.model.DetectionMethod
 import com.padmakar.phonesehield.domain.model.EventSeverity
 import com.padmakar.phonesehield.domain.model.EventType
@@ -29,42 +31,41 @@ class PhoneShieldMonitoringService : Service() {
     @Inject lateinit var securityRepository: SecurityRepository
     @Inject lateinit var notificationManager: PhoneShieldNotificationManager
     @Inject lateinit var monitoringController: MonitoringController
+    @Inject lateinit var permissionChecker: PermissionStatusChecker
+    @Inject lateinit var unlockMonitoringCoordinator: UnlockMonitoringCoordinator
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var screenReceiver: ScreenAndUnlockReceiver? = null
     private var isMonitoringActive = false
+    @Volatile
+    private var isCameraFgsActive = false
 
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        val requestCameraFgs = intent?.getBooleanExtra(EXTRA_REQUEST_CAMERA_FGS, false) == true
         when (intent?.action) {
             ACTION_STOP_MONITORING -> {
                 stopMonitoringSession(reason = "Stopped by user control")
                 stopSelf()
                 return START_NOT_STICKY
             }
+            ACTION_REFRESH_CAMERA_MODE -> {
+                if (isMonitoringActive) {
+                    applyForegroundNotificationAndType(requestCameraFgs = requestCameraFgs)
+                }
+                return START_NOT_STICKY
+            }
             ACTION_START_MONITORING, null -> {
-                startMonitoringSession()
+                startMonitoringSession(requestCameraFgs = requestCameraFgs)
                 return START_NOT_STICKY
             }
         }
         return START_NOT_STICKY
     }
 
-    private fun startMonitoringSession() {
-        val notification = notificationManager.buildMonitoringNotification()
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            startForeground(
-                PhoneShieldNotificationManager.MONITORING_NOTIFICATION_ID,
-                notification,
-                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE,
-            )
-        } else {
-            startForeground(
-                PhoneShieldNotificationManager.MONITORING_NOTIFICATION_ID,
-                notification,
-            )
-        }
+    private fun startMonitoringSession(requestCameraFgs: Boolean) {
+        applyForegroundNotificationAndType(requestCameraFgs = requestCameraFgs)
 
         if (isMonitoringActive) return
         isMonitoringActive = true
@@ -77,7 +78,11 @@ class PhoneShieldMonitoringService : Service() {
             securityRepository.recordSecurityEvent(
                 SecurityEvent(
                     title = "Device Monitoring Started",
-                    description = "Foreground service listening for Screen ON, Screen OFF, and Unlock broadcasts.",
+                    description = if (isCameraFgsActive) {
+                        "Foreground service active for Screen ON/OFF, Unlock broadcasts, and front-camera unlock capture (subject to OS rules)."
+                    } else {
+                        "Foreground service listening for Screen ON, Screen OFF, and Unlock broadcasts."
+                    },
                     eventType = EventType.MONITORING_STARTED,
                     detectionMethod = DetectionMethod.DETECTED,
                     severity = EventSeverity.INFO,
@@ -88,32 +93,118 @@ class PhoneShieldMonitoringService : Service() {
         }
     }
 
+    private fun applyForegroundNotificationAndType(requestCameraFgs: Boolean) {
+        val snapshot = permissionChecker.getSnapshot()
+        val canAttemptCameraFgs = requestCameraFgs && snapshot.hasCameraPermission && snapshot.hasFrontCamera
+
+        val armedCameraFgs = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            if (canAttemptCameraFgs) {
+                try {
+                    startForeground(
+                        PhoneShieldNotificationManager.MONITORING_NOTIFICATION_ID,
+                        notificationManager.buildMonitoringNotification(isCameraMonitoringActive = true),
+                        ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE or ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA,
+                    )
+                    true
+                } catch (_: SecurityException) {
+                    startForeground(
+                        PhoneShieldNotificationManager.MONITORING_NOTIFICATION_ID,
+                        notificationManager.buildMonitoringNotification(isCameraMonitoringActive = false),
+                        ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE,
+                    )
+                    false
+                } catch (_: IllegalStateException) {
+                    startForeground(
+                        PhoneShieldNotificationManager.MONITORING_NOTIFICATION_ID,
+                        notificationManager.buildMonitoringNotification(isCameraMonitoringActive = false),
+                        ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE,
+                    )
+                    false
+                }
+            } else {
+                startForeground(
+                    PhoneShieldNotificationManager.MONITORING_NOTIFICATION_ID,
+                    notificationManager.buildMonitoringNotification(isCameraMonitoringActive = false),
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE,
+                )
+                false
+            }
+        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            if (canAttemptCameraFgs) {
+                try {
+                    startForeground(
+                        PhoneShieldNotificationManager.MONITORING_NOTIFICATION_ID,
+                        notificationManager.buildMonitoringNotification(isCameraMonitoringActive = true),
+                        ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA,
+                    )
+                    true
+                } catch (_: Exception) {
+                    startForeground(
+                        PhoneShieldNotificationManager.MONITORING_NOTIFICATION_ID,
+                        notificationManager.buildMonitoringNotification(isCameraMonitoringActive = false),
+                    )
+                    false
+                }
+            } else {
+                startForeground(
+                    PhoneShieldNotificationManager.MONITORING_NOTIFICATION_ID,
+                    notificationManager.buildMonitoringNotification(isCameraMonitoringActive = false),
+                )
+                false
+            }
+        } else {
+            startForeground(
+                PhoneShieldNotificationManager.MONITORING_NOTIFICATION_ID,
+                notificationManager.buildMonitoringNotification(isCameraMonitoringActive = canAttemptCameraFgs),
+            )
+            canAttemptCameraFgs
+        }
+
+        isCameraFgsActive = armedCameraFgs
+        monitoringController.updateCameraFgsState(armedCameraFgs)
+    }
+
     private fun registerScreenReceiver() {
         if (screenReceiver != null) return
         val receiver = ScreenAndUnlockReceiver(
-            deduplicator = EventDeduplicator(debounceWindowMillis = 800L),
+            deduplicator = EventDeduplicator(debounceWindowMillis = 1_200L),
             onEventCaptured = { eventType, timestamp ->
-                val (title, description) = when (eventType) {
-                    EventType.SCREEN_ON ->
-                        "Screen Turned ON" to "Android delivered ACTION_SCREEN_ON broadcast."
-                    EventType.SCREEN_OFF ->
-                        "Screen Turned OFF" to "Android delivered ACTION_SCREEN_OFF broadcast."
-                    EventType.DEVICE_UNLOCK ->
-                        "Device Unlocked" to "User completed keyguard unlock (ACTION_USER_PRESENT)."
-                    else -> eventType.displayName to "Device broadcast recorded."
-                }
                 serviceScope.launch {
-                    securityRepository.recordSecurityEvent(
-                        SecurityEvent(
-                            title = title,
-                            description = description,
-                            eventType = eventType,
-                            detectionMethod = DetectionMethod.DETECTED,
-                            severity = EventSeverity.INFO,
-                            sourceModule = "ScreenAndUnlockReceiver",
-                            timestampMillis = timestamp,
-                        )
-                    )
+                    when (eventType) {
+                        EventType.DEVICE_UNLOCK -> {
+                            unlockMonitoringCoordinator.handleDeviceUnlock(
+                                timestampMillis = timestamp,
+                                isCameraFgsEligible = isCameraFgsActive,
+                            )
+                        }
+                        EventType.SCREEN_ON -> {
+                            securityRepository.recordSecurityEvent(
+                                SecurityEvent(
+                                    title = "Screen Turned ON",
+                                    description = "Android delivered ACTION_SCREEN_ON broadcast (screen wake only, not an unlock).",
+                                    eventType = EventType.SCREEN_ON,
+                                    detectionMethod = DetectionMethod.DETECTED,
+                                    severity = EventSeverity.INFO,
+                                    sourceModule = "ScreenAndUnlockReceiver",
+                                    timestampMillis = timestamp,
+                                )
+                            )
+                        }
+                        EventType.SCREEN_OFF -> {
+                            securityRepository.recordSecurityEvent(
+                                SecurityEvent(
+                                    title = "Screen Turned OFF",
+                                    description = "Android delivered ACTION_SCREEN_OFF broadcast.",
+                                    eventType = EventType.SCREEN_OFF,
+                                    detectionMethod = DetectionMethod.DETECTED,
+                                    severity = EventSeverity.INFO,
+                                    sourceModule = "ScreenAndUnlockReceiver",
+                                    timestampMillis = timestamp,
+                                )
+                            )
+                        }
+                        else -> Unit
+                    }
                 }
             },
         )
@@ -137,6 +228,8 @@ class PhoneShieldMonitoringService : Service() {
             runCatching { unregisterReceiver(receiver) }
         }
         screenReceiver = null
+        isCameraFgsActive = false
+        monitoringController.updateCameraFgsState(false)
 
         if (isMonitoringActive) {
             isMonitoringActive = false
@@ -166,6 +259,7 @@ class PhoneShieldMonitoringService : Service() {
         } else {
             screenReceiver?.let { runCatching { unregisterReceiver(it) } }
             screenReceiver = null
+            isCameraFgsActive = false
             monitoringController.updateRunningState(false)
         }
         serviceScope.cancel()
@@ -175,5 +269,7 @@ class PhoneShieldMonitoringService : Service() {
     companion object {
         const val ACTION_START_MONITORING = "com.padmakar.phonesehield.action.START_MONITORING"
         const val ACTION_STOP_MONITORING = "com.padmakar.phonesehield.action.STOP_MONITORING"
+        const val ACTION_REFRESH_CAMERA_MODE = "com.padmakar.phonesehield.action.REFRESH_CAMERA_MODE"
+        const val EXTRA_REQUEST_CAMERA_FGS = "extra_request_camera_fgs"
     }
 }

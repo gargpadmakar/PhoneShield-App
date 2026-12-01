@@ -8,12 +8,16 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.room.Room
+import androidx.sqlite.db.SupportSQLiteDatabase
+import androidx.sqlite.db.SupportSQLiteOpenHelper
+import androidx.sqlite.db.framework.FrameworkSQLiteOpenHelperFactory
 import androidx.test.core.app.ApplicationProvider
 import com.padmakar.phonesehield.core.security.PermissionStatusChecker
 import com.padmakar.phonesehield.data.local.PhoneShieldDatabase
 import com.padmakar.phonesehield.data.local.entity.IntruderPhotoEntity
 import com.padmakar.phonesehield.data.local.entity.MonitoringConfigurationEntity
 import com.padmakar.phonesehield.data.local.entity.SecurityEventEntity
+import com.padmakar.phonesehield.domain.model.CaptureStatus
 import com.padmakar.phonesehield.domain.model.EventSeverity
 import com.padmakar.phonesehield.domain.model.EventType
 import com.padmakar.phonesehield.domain.model.SecurityPreferences
@@ -58,6 +62,8 @@ class PhoneShieldRobolectricSuiteTest {
                     severity = EventSeverity.INFO,
                     sourceModule = "Test",
                     timestampMillis = 10_000L,
+                    captureStatus = CaptureStatus.PHOTO_UNAVAILABLE,
+                    captureFailureReason = "Camera unavailable",
                 )
             )
             assertTrue(eventId > 0)
@@ -83,6 +89,76 @@ class PhoneShieldRobolectricSuiteTest {
             assertTrue(db.monitoringConfigurationDao().getConfig()?.isMonitoringEnabled == true)
         } finally {
             db.close()
+        }
+    }
+
+    @Test
+    fun `migration 2 to 3 adds capture columns and backfills existing photo links`() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val dbName = "migration_test_v2_v3.db"
+        context.deleteDatabase(dbName)
+
+        val helper = FrameworkSQLiteOpenHelperFactory().create(
+            SupportSQLiteOpenHelper.Configuration.builder(context)
+                .name(dbName)
+                .callback(object : SupportSQLiteOpenHelper.Callback(2) {
+                    override fun onCreate(db: SupportSQLiteDatabase) {
+                        db.execSQL(
+                            """
+                            CREATE TABLE IF NOT EXISTS `security_events` (
+                                `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                                `title` TEXT NOT NULL,
+                                `description` TEXT NOT NULL,
+                                `eventType` TEXT NOT NULL,
+                                `detectionMethod` TEXT NOT NULL,
+                                `severity` TEXT NOT NULL,
+                                `sourceModule` TEXT NOT NULL,
+                                `timestampMillis` INTEGER NOT NULL,
+                                `relatedPhotoId` INTEGER,
+                                `metadataNote` TEXT,
+                                `isAcknowledged` INTEGER NOT NULL
+                            )
+                            """.trimIndent()
+                        )
+                        db.execSQL(
+                            """
+                            CREATE TABLE IF NOT EXISTS `intruder_photos` (
+                                `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                                `eventId` INTEGER,
+                                `filePath` TEXT NOT NULL,
+                                `triggerReason` TEXT NOT NULL,
+                                `failedAttemptsCount` INTEGER NOT NULL,
+                                `capturedWithConsent` INTEGER NOT NULL,
+                                `timestampMillis` INTEGER NOT NULL,
+                                `isReviewed` INTEGER NOT NULL
+                            )
+                            """.trimIndent()
+                        )
+                        db.execSQL(
+                            "INSERT INTO `intruder_photos` VALUES (1, 1, '/private/legacy.jpg', 'Legacy', 1, 1, 5000, 0)"
+                        )
+                        db.execSQL(
+                            "INSERT INTO `security_events` VALUES (1, 'Legacy Capture', 'Desc', 'INTRUDER_CAPTURE', 'DETECTED', 'HIGH', 'CameraX', 5000, 1, NULL, 0)"
+                        )
+                    }
+
+                    override fun onUpgrade(db: SupportSQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+                })
+                .build()
+        )
+
+        val v2Db = helper.writableDatabase
+        PhoneShieldDatabase.MIGRATION_2_3.migrate(v2Db)
+        val cursor = v2Db.query("SELECT captureStatus, photoPath FROM security_events WHERE id = 1")
+        try {
+            assertTrue(cursor.moveToFirst())
+            assertEquals("CAPTURED", cursor.getString(0))
+            assertEquals("/private/legacy.jpg", cursor.getString(1))
+        } finally {
+            cursor.close()
+            v2Db.close()
+            helper.close()
+            context.deleteDatabase(dbName)
         }
     }
 

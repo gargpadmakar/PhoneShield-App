@@ -4,7 +4,10 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
@@ -15,6 +18,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.History
@@ -46,6 +50,7 @@ import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import com.example.R
+import com.padmakar.phonesehield.domain.model.CaptureStatus
 import com.padmakar.phonesehield.domain.model.DateRangeFilter
 import com.padmakar.phonesehield.domain.model.DetectionMethod
 import com.padmakar.phonesehield.domain.model.EventType
@@ -76,154 +81,160 @@ fun ActivityHistoryScreen(
         )
     }
 
-    Column(
-        modifier = modifier
-            .fillMaxSize()
-            .testTag("activity_history_screen"),
-    ) {
-        Row(
+    BoxWithConstraints(modifier = modifier.fillMaxSize()) {
+        val horizontalPad = if (maxWidth >= 600.dp) 24.dp else 16.dp
+        val stackSearchAndSort = maxWidth < 380.dp
+
+        Column(
             modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 20.dp, vertical = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically,
+                .fillMaxSize()
+                .testTag("activity_history_screen"),
         ) {
-            OutlinedTextField(
-                value = uiState.searchQuery,
-                onValueChange = viewModel::updateSearchQuery,
-                modifier = Modifier
-                    .weight(1f)
-                    .testTag("history_search_input"),
-                placeholder = {
-                    Text(stringResource(R.string.history_search_hint))
-                },
-                leadingIcon = {
-                    Icon(
-                        imageVector = Icons.Filled.Search,
-                        contentDescription = "Search activity logs",
+            if (stackSearchAndSort) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = horizontalPad, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    HistorySearchField(
+                        query = uiState.searchQuery,
+                        onQueryChange = viewModel::updateSearchQuery,
+                        modifier = Modifier.fillMaxWidth(),
                     )
-                },
-                trailingIcon = {
-                    if (uiState.searchQuery.isNotEmpty()) {
-                        IconButton(
-                            onClick = { viewModel.updateSearchQuery("") },
-                            modifier = Modifier.testTag("history_search_clear"),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.Clear,
-                                contentDescription = "Clear search",
+                    OutlinedButton(
+                        onClick = viewModel::toggleSortOrder,
+                        modifier = Modifier
+                            .align(Alignment.End)
+                            .testTag("history_sort_button"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.SwapVert,
+                            contentDescription = "Sort order",
+                            modifier = Modifier.padding(end = 4.dp),
+                        )
+                        Text(uiState.sortOrder.label)
+                    }
+                }
+            } else {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = horizontalPad, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    HistorySearchField(
+                        query = uiState.searchQuery,
+                        onQueryChange = viewModel::updateSearchQuery,
+                        modifier = Modifier.weight(1f),
+                    )
+                    OutlinedButton(
+                        onClick = viewModel::toggleSortOrder,
+                        modifier = Modifier.testTag("history_sort_button"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.SwapVert,
+                            contentDescription = "Sort order",
+                            modifier = Modifier.padding(end = 4.dp),
+                        )
+                        Text(uiState.sortOrder.label)
+                    }
+                }
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = horizontalPad, vertical = 2.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                DateRangeFilter.entries.forEach { range ->
+                    FilterChip(
+                        selected = uiState.selectedDateRange == range,
+                        onClick = { viewModel.selectDateRange(range) },
+                        label = { Text(range.label) },
+                        modifier = Modifier.testTag("date_chip_${range.name.lowercase()}"),
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState())
+                    .padding(horizontal = horizontalPad, vertical = 4.dp),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                FilterChip(
+                    selected = uiState.selectedEventType == null,
+                    onClick = { viewModel.selectEventType(null) },
+                    label = { Text("All Types") },
+                    modifier = Modifier.testTag("filter_chip_all"),
+                )
+
+                EventType.entries.forEach { eventType ->
+                    val isSuspiciousChip = eventType == EventType.FAILED_AUTH || eventType == EventType.INTRUDER_CAPTURE
+                    FilterChip(
+                        selected = uiState.selectedEventType == eventType,
+                        onClick = {
+                            viewModel.selectEventType(
+                                if (uiState.selectedEventType == eventType) null else eventType
+                            )
+                        },
+                        label = { Text(eventType.displayName) },
+                        colors = if (isSuspiciousChip) {
+                            FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = securityColors.alertRedContainer,
+                                selectedLabelColor = securityColors.alertRed,
+                            )
+                        } else {
+                            FilterChipDefaults.filterChipColors()
+                        },
+                        modifier = Modifier.testTag("filter_chip_${eventType.name.lowercase()}"),
+                    )
+                }
+            }
+
+            if (uiState.isLoading) {
+                Box(
+                    modifier = Modifier.fillMaxSize(),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    CircularProgressIndicator()
+                }
+            } else {
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(horizontal = horizontalPad, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    if (uiState.events.isEmpty()) {
+                        item(key = "empty_history") {
+                            EmptySecurityState(
+                                title = stringResource(R.string.history_empty_title),
+                                body = "No matching device events are currently stored. Start monitoring on the Dashboard or adjust your filters.",
+                                icon = Icons.Filled.History,
+                                badgeLabel = if (uiState.searchQuery.isNotBlank() || uiState.selectedEventType != null) {
+                                    "No Matching Records"
+                                } else {
+                                    "Ledger Empty"
+                                },
+                                testTag = "history_empty_state",
                             )
                         }
-                    }
-                },
-                singleLine = true,
-                shape = MaterialTheme.shapes.medium,
-            )
-
-            OutlinedButton(
-                onClick = viewModel::toggleSortOrder,
-                modifier = Modifier.testTag("history_sort_button"),
-            ) {
-                Icon(
-                    imageVector = Icons.Filled.SwapVert,
-                    contentDescription = "Sort order",
-                    modifier = Modifier.padding(end = 4.dp),
-                )
-                Text(uiState.sortOrder.label)
-            }
-        }
-
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp, vertical = 2.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            DateRangeFilter.entries.forEach { range ->
-                FilterChip(
-                    selected = uiState.selectedDateRange == range,
-                    onClick = { viewModel.selectDateRange(range) },
-                    label = { Text(range.label) },
-                    modifier = Modifier.testTag("date_chip_${range.name.lowercase()}"),
-                )
-            }
-        }
-
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 20.dp, vertical = 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            FilterChip(
-                selected = uiState.selectedEventType == null,
-                onClick = { viewModel.selectEventType(null) },
-                label = { Text("All Types") },
-                modifier = Modifier.testTag("filter_chip_all"),
-            )
-
-            EventType.entries.forEach { eventType ->
-                val isSuspiciousChip = eventType == EventType.FAILED_AUTH || eventType == EventType.INTRUDER_CAPTURE
-                FilterChip(
-                    selected = uiState.selectedEventType == eventType,
-                    onClick = {
-                        viewModel.selectEventType(
-                            if (uiState.selectedEventType == eventType) null else eventType
-                        )
-                    },
-                    label = { Text(eventType.displayName) },
-                    colors = if (isSuspiciousChip) {
-                        FilterChipDefaults.filterChipColors(
-                            selectedContainerColor = securityColors.alertRedContainer,
-                            selectedLabelColor = securityColors.alertRed,
-                        )
                     } else {
-                        FilterChipDefaults.filterChipColors()
-                    },
-                    modifier = Modifier.testTag("filter_chip_${eventType.name.lowercase()}"),
-                )
-            }
-        }
-
-        if (uiState.isLoading) {
-            Box(
-                modifier = Modifier.fillMaxSize(),
-                contentAlignment = Alignment.Center,
-            ) {
-                CircularProgressIndicator()
-            }
-        } else {
-            LazyColumn(
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
-                if (uiState.events.isEmpty()) {
-                    item(key = "empty_history") {
-                        EmptySecurityState(
-                            title = stringResource(R.string.history_empty_title),
-                            body = "No matching device events are currently stored. Start monitoring on the Dashboard or adjust your filters.",
-                            icon = Icons.Filled.History,
-                            badgeLabel = if (uiState.searchQuery.isNotBlank() || uiState.selectedEventType != null) {
-                                "No Matching Records"
-                            } else {
-                                "Ledger Empty"
-                            },
-                            testTag = "history_empty_state",
-                        )
-                    }
-                } else {
-                    items(
-                        items = uiState.events,
-                        key = { it.id },
-                    ) { event ->
-                        SecurityEventRow(
-                            event = event,
-                            onAcknowledge = viewModel::acknowledgeEvent,
-                            onClick = { viewModel.openEventDetails(event.id) },
-                        )
+                        items(
+                            items = uiState.events,
+                            key = { it.id },
+                        ) { event ->
+                            SecurityEventRow(
+                                event = event,
+                                onAcknowledge = viewModel::acknowledgeEvent,
+                                onClick = { viewModel.openEventDetails(event.id) },
+                            )
+                        }
                     }
                 }
             }
@@ -231,6 +242,44 @@ fun ActivityHistoryScreen(
     }
 }
 
+@Composable
+private fun HistorySearchField(
+    query: String,
+    onQueryChange: (String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    OutlinedTextField(
+        value = query,
+        onValueChange = onQueryChange,
+        modifier = modifier.testTag("history_search_input"),
+        placeholder = {
+            Text(stringResource(R.string.history_search_hint))
+        },
+        leadingIcon = {
+            Icon(
+                imageVector = Icons.Filled.Search,
+                contentDescription = "Search activity logs",
+            )
+        },
+        trailingIcon = {
+            if (query.isNotEmpty()) {
+                IconButton(
+                    onClick = { onQueryChange("") },
+                    modifier = Modifier.testTag("history_search_clear"),
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Clear,
+                        contentDescription = "Clear search",
+                    )
+                }
+            }
+        },
+        singleLine = true,
+        shape = MaterialTheme.shapes.medium,
+    )
+}
+
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun EventDetailDialog(
     event: SecurityEvent,
@@ -248,20 +297,40 @@ private fun EventDetailDialog(
     AlertDialog(
         onDismissRequest = onDismiss,
         title = {
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(
                     text = event.title,
                     style = MaterialTheme.typography.headlineSmall,
                 )
-                StatusBadge(
-                    label = "${event.eventType.displayName} • ${event.detectionMethod.displayName}",
-                    tone = if (event.isSuspicious) BadgeTone.DANGER else detectionTone,
-                    showDot = false,
-                )
+                FlowRow(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    StatusBadge(
+                        label = "${event.eventType.displayName} • ${event.detectionMethod.displayName}",
+                        tone = if (event.isSuspicious) BadgeTone.DANGER else detectionTone,
+                        showDot = false,
+                    )
+                    event.captureStatus?.let { status ->
+                        StatusBadge(
+                            label = status.displayName,
+                            tone = when (status) {
+                                CaptureStatus.CAPTURED -> BadgeTone.SUCCESS
+                                CaptureStatus.PHOTO_UNAVAILABLE,
+                                CaptureStatus.SKIPPED -> BadgeTone.STANDBY
+                                CaptureStatus.FAILED -> BadgeTone.DANGER
+                            },
+                            showDot = false,
+                        )
+                    }
+                }
             }
         },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
                 Text(
                     text = event.description,
                     style = MaterialTheme.typography.bodyMedium,
@@ -300,6 +369,20 @@ private fun EventDetailDialog(
                             style = MaterialTheme.typography.labelSmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
+                        event.captureStatus?.let { status ->
+                            Text(
+                                text = "Capture Status: ${status.displayName}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                        }
+                        event.captureFailureReason?.let { reason ->
+                            Text(
+                                text = "Reason: $reason",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = securityColors.standbyAmber,
+                            )
+                        }
                         event.metadataNote?.let { note ->
                             Text(
                                 text = note,
@@ -310,12 +393,13 @@ private fun EventDetailDialog(
                     }
                 }
 
-                linkedPhoto?.let { photo ->
-                    val file = File(photo.filePath)
+                val path = linkedPhoto?.filePath ?: event.photoPath
+                path?.let { photoFilePath ->
+                    val file = File(photoFilePath)
                     if (file.exists()) {
                         AsyncImage(
                             model = file,
-                            contentDescription = photo.triggerReason,
+                            contentDescription = linkedPhoto?.triggerReason ?: event.title,
                             contentScale = ContentScale.Crop,
                             modifier = Modifier
                                 .fillMaxWidth()
@@ -327,19 +411,21 @@ private fun EventDetailDialog(
             }
         },
         confirmButton = {
-            if (!event.isAcknowledged && event.isSuspicious) {
-                TextButton(
-                    onClick = onAcknowledge,
-                    modifier = Modifier.testTag("event_detail_acknowledge"),
-                ) {
-                    Text("Acknowledge")
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                if (!event.isAcknowledged && event.isSuspicious) {
+                    TextButton(
+                        onClick = onAcknowledge,
+                        modifier = Modifier.testTag("event_detail_acknowledge"),
+                    ) {
+                        Text("Acknowledge")
+                    }
                 }
-            }
-            TextButton(
-                onClick = onDismiss,
-                modifier = Modifier.testTag("event_detail_close"),
-            ) {
-                Text("Close")
+                TextButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.testTag("event_detail_close"),
+                ) {
+                    Text("Close")
+                }
             }
         },
     )

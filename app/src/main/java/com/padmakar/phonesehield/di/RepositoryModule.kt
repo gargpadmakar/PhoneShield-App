@@ -1,5 +1,9 @@
 package com.padmakar.phonesehield.di
 
+import com.padmakar.phonesehield.core.camera.AndroidUnlockCaptureEnvironment
+import com.padmakar.phonesehield.core.camera.CameraXUnlockPhotoCapturer
+import com.padmakar.phonesehield.core.camera.UnlockCaptureEnvironment
+import com.padmakar.phonesehield.core.camera.UnlockPhotoCapturer
 import com.padmakar.phonesehield.data.repository.PreferencesRepositoryImpl
 import com.padmakar.phonesehield.data.repository.SecurityRepositoryImpl
 import com.padmakar.phonesehield.domain.repository.PreferencesRepository
@@ -25,4 +29,16 @@ abstract class RepositoryModule {
     abstract fun bindPreferencesRepository(
         impl: PreferencesRepositoryImpl,
     ): PreferencesRepository
+
+    @Binds
+    @Singleton
+    abstract fun bindUnlockCaptureEnvironment(
+        impl: AndroidUnlockCaptureEnvironment,
+    ): UnlockCaptureEnvironment
+
+    @Binds
+    @Singleton
+    abstract fun bindUnlockPhotoCapturer(
+        impl: CameraXUnlockPhotoCapturer,
+    ): UnlockPhotoCapturer
 }

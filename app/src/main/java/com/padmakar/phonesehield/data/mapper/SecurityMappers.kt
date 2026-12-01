@@ -21,6 +21,9 @@ fun SecurityEventEntity.toDomain(): SecurityEvent = SecurityEvent(
     sourceModule = sourceModule,
     timestampMillis = timestampMillis,
     relatedPhotoId = relatedPhotoId,
+    captureStatus = captureStatus,
+    captureFailureReason = captureFailureReason,
+    photoPath = photoPath,
     metadataNote = metadataNote,
     isAcknowledged = isAcknowledged,
 )
@@ -35,6 +38,9 @@ fun SecurityEvent.toEntity(): SecurityEventEntity = SecurityEventEntity(
     sourceModule = sourceModule,
     timestampMillis = timestampMillis,
     relatedPhotoId = relatedPhotoId,
+    captureStatus = captureStatus,
+    captureFailureReason = captureFailureReason,
+    photoPath = photoPath,
     metadataNote = metadataNote,
     isAcknowledged = isAcknowledged,
 )

@@ -33,6 +33,13 @@ enum class EventSeverity(val displayName: String) {
     CRITICAL("Critical"),
 }
 
+enum class CaptureStatus(val displayName: String) {
+    CAPTURED("Captured"),
+    PHOTO_UNAVAILABLE("Photo Unavailable"),
+    FAILED("Failed"),
+    SKIPPED("Skipped"),
+}
+
 enum class DateRangeFilter(val label: String) {
     ALL_TIME("All Time"),
     TODAY("Today"),
@@ -61,6 +68,9 @@ data class SecurityEvent(
     val sourceModule: String,
     val timestampMillis: Long,
     val relatedPhotoId: Long? = null,
+    val captureStatus: CaptureStatus? = null,
+    val captureFailureReason: String? = null,
+    val photoPath: String? = null,
     val metadataNote: String? = null,
     val isAcknowledged: Boolean = false,
 ) {
@@ -148,6 +158,37 @@ data class PermissionReadinessSnapshot(
     val isBiometricAvailable: Boolean = false,
 )
 
+enum class CameraMonitoringAvailability(val label: String, val detail: String) {
+    READY_FOREGROUND_SERVICE(
+        label = "Armed (Foreground Service)",
+        detail = "Front-camera foreground session is active. Unlock attempts will try CameraX capture when permitted by Android OS.",
+    ),
+    OPTED_OUT(
+        label = "Disabled (Opt-In)",
+        detail = "Unlock photo monitoring is disabled. Enable it in Settings to arm front-camera unlock capture.",
+    ),
+    CONSENT_REQUIRED(
+        label = "Consent Required",
+        detail = "Explicit user camera capture consent is required before unlock photo monitoring can run.",
+    ),
+    FRONT_CAMERA_UNAVAILABLE(
+        label = "No Front Camera",
+        detail = "This device does not report a front-facing camera. Rear camera fallback is disabled for privacy.",
+    ),
+    PERMISSION_REQUIRED(
+        label = "Camera Permission Needed",
+        detail = "Grant CAMERA permission in Settings or Intruder Vault before arming unlock photo monitoring.",
+    ),
+    MONITORING_STOPPED(
+        label = "Service Stopped",
+        detail = "Start Device Event Monitoring from the Dashboard while PhoneShield is open so Android permits camera FGS capability.",
+    ),
+    FGS_CAMERA_REBIND_REQUIRED(
+        label = "Restart Service to Arm",
+        detail = "Monitoring service is running without camera FGS capability. Stop and restart monitoring from the foreground app.",
+    ),
+}
+
 enum class ModuleReadinessState {
     ACTIVE,
     STANDBY,
@@ -175,6 +216,8 @@ data class SecurityPreferences(
     val highContrastAlerts: Boolean = true,
     val biometricLockEnabled: Boolean = false,
     val intruderCaptureConsent: Boolean = false,
+    val unlockPhotoMonitoringEnabled: Boolean = false,
+    val captureCooldownSeconds: Int = 30,
     val failedUnlockThreshold: Int = 3,
     val reportRetentionDays: Int = 30,
 )

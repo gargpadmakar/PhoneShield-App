@@ -117,6 +117,9 @@ class SecurityRepositoryImpl @Inject constructor(
     override fun observeIntruderPhotos(): Flow<List<IntruderPhoto>> =
         intruderPhotoDao.observeAllPhotos().map { list -> list.map { it.toDomain() } }
 
+    override fun observeUnlockAndCaptureEvents(): Flow<List<SecurityEvent>> =
+        securityEventDao.observeUnlockAndCaptureEvents().map { list -> list.map { it.toDomain() } }
+
     override fun observePhotoById(photoId: Long): Flow<IntruderPhoto?> =
         intruderPhotoDao.observePhotoById(photoId).map { it?.toDomain() }
 
@@ -139,9 +142,19 @@ class SecurityRepositoryImpl @Inject constructor(
         photo: IntruderPhoto,
         event: SecurityEvent,
     ): Pair<Long, Long> = database.withTransaction {
-        val eventId = securityEventDao.insertEvent(event.toEntity())
+        val eventId = securityEventDao.insertEvent(
+            event.copy(
+                captureStatus = com.padmakar.phonesehield.domain.model.CaptureStatus.CAPTURED,
+                captureFailureReason = null,
+                photoPath = photo.filePath,
+            ).toEntity()
+        )
         val photoId = intruderPhotoDao.insertPhoto(photo.copy(eventId = eventId).toEntity())
-        securityEventDao.updateRelatedPhotoId(eventId = eventId, photoId = photoId)
+        securityEventDao.updatePhotoAssociation(
+            eventId = eventId,
+            photoId = photoId,
+            photoPath = photo.filePath,
+        )
         photoId to eventId
     }
 
@@ -215,12 +228,19 @@ class SecurityRepositoryImpl @Inject constructor(
 
     override suspend fun deleteIntruderPhoto(photoId: Long): String? = database.withTransaction {
         val path = intruderPhotoDao.getFilePathById(photoId)
+        securityEventDao.clearPhotoReferenceByPhotoId(
+            photoId = photoId,
+            reason = "Photo deleted by user from Intruder Vault.",
+        )
         intruderPhotoDao.deletePhotoById(photoId)
         path
     }
 
     override suspend fun deleteAllIntruderPhotos(): List<String> = database.withTransaction {
         val paths = intruderPhotoDao.getAllFilePaths()
+        securityEventDao.clearAllPhotoReferences(
+            reason = "All intruder vault photos deleted by user.",
+        )
         intruderPhotoDao.clearAllPhotos()
         paths
     }

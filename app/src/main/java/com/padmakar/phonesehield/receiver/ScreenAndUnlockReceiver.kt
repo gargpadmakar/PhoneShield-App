@@ -5,19 +5,20 @@ import android.content.Context
 import android.content.Intent
 import com.padmakar.phonesehield.domain.model.EventType
 
+import java.util.EnumMap
+
 class EventDeduplicator(
     private val debounceWindowMillis: Long = 800L,
 ) {
-    private var lastEventType: EventType? = null
-    private var lastTimestampMillis: Long = 0L
+    private val lastTimestamps = EnumMap<EventType, Long>(EventType::class.java)
 
     @Synchronized
     fun shouldRecord(eventType: EventType, timestampMillis: Long): Boolean {
-        val isDuplicate = lastEventType == eventType &&
-            (timestampMillis - lastTimestampMillis) in 0L..debounceWindowMillis
+        val previousTimestamp = lastTimestamps[eventType]
+        val isDuplicate = previousTimestamp != null &&
+            (timestampMillis - previousTimestamp) in 0L..debounceWindowMillis
         if (isDuplicate) return false
-        lastEventType = eventType
-        lastTimestampMillis = timestampMillis
+        lastTimestamps[eventType] = timestampMillis
         return true
     }
 }

@@ -6,17 +6,24 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AdminPanelSettings
+import androidx.compose.material.icons.filled.CameraFront
 import androidx.compose.material.icons.filled.DeleteForever
 import androidx.compose.material.icons.filled.DeleteOutline
+import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Palette
@@ -35,6 +42,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -47,8 +55,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.LifecycleResumeEffect
@@ -56,6 +66,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.BuildConfig
 import com.example.R
 import com.padmakar.phonesehield.core.security.PermissionStatusChecker
+import com.padmakar.phonesehield.domain.model.CameraMonitoringAvailability
 import com.padmakar.phonesehield.domain.model.ThemeMode
 import com.padmakar.phonesehield.ui.components.BadgeTone
 import com.padmakar.phonesehield.ui.components.ConfirmClearDialog
@@ -64,10 +75,11 @@ import com.padmakar.phonesehield.ui.theme.LocalSecurityColors
 
 private enum class ClearActionType(val label: String) {
     HISTORY("Delete all logged security events from the local Room database?"),
+    PHOTOS("Delete all stored intruder photos from app-private storage? Linked unlock events will be marked as deleted."),
     ALL_DATA("Delete ALL PhoneShield activity events, intruder photos, reports, usage records, and reset preferences?"),
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun SettingsScreen(
     modifier: Modifier = Modifier,
@@ -79,6 +91,7 @@ fun SettingsScreen(
     val prefs = uiState.preferences
     val perms = uiState.permissions
     val securityColors = LocalSecurityColors.current
+    val fontScale = LocalDensity.current.fontScale
 
     var pendingClear by remember { mutableStateOf<ClearActionType?>(null) }
     var showPrivacyDialog by remember { mutableStateOf(false) }
@@ -109,6 +122,7 @@ fun SettingsScreen(
             onConfirm = {
                 when (actionType) {
                     ClearActionType.HISTORY -> viewModel.clearActivityHistory()
+                    ClearActionType.PHOTOS -> viewModel.deleteAllStoredPhotos()
                     ClearActionType.ALL_DATA -> viewModel.deleteAllApplicationData()
                 }
                 pendingClear = null
@@ -122,13 +136,16 @@ fun SettingsScreen(
             onDismissRequest = { showPrivacyDialog = false },
             title = { Text("PhoneShield Privacy Policy") },
             text = {
-                Text(
-                    "• Local-Only Storage: Security events, usage intervals, and intruder photos remain strictly in app-private storage on this device.\n" +
-                        "• No Cloud Uploads: PhoneShield performs no hidden network uploads, analytics tracking, or cloud backups by default.\n" +
-                        "• Explicit Consent: Camera capture, Usage Access, and Device Admin policies require explicit user action.\n" +
-                        "• No Credential Access: PhoneShield never reads, stores, or accesses your PIN, password, or lock pattern.",
-                    style = MaterialTheme.typography.bodySmall,
-                )
+                Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                    Text(
+                        "• Local-Only Storage: Security events, usage intervals, and intruder photos remain strictly in app-private storage on this device.\n" +
+                            "• Front-Camera Only Policy: Unlock capture uses only the front-facing camera when explicitly enabled and never silently falls back to the rear camera.\n" +
+                            "• Android OS Transparency: No Accessibility services, hidden activities, or screen overlays are used to bypass OS background camera rules.\n" +
+                            "• No Cloud Uploads: PhoneShield performs no hidden network uploads, analytics tracking, or cloud backups.\n" +
+                            "• No Credential Access: PhoneShield never reads, stores, or accesses your PIN, password, or lock pattern.",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
             },
             confirmButton = {
                 TextButton(onClick = { showPrivacyDialog = false }) { Text("Close") }
@@ -141,13 +158,15 @@ fun SettingsScreen(
             onDismissRequest = { showAboutDialog = false },
             title = { Text("About PhoneShield") },
             text = {
-                Text(
-                    "PhoneShield v${BuildConfig.VERSION_NAME} (Code ${BuildConfig.VERSION_CODE})\n" +
-                        "Package: ${BuildConfig.APPLICATION_ID}\n" +
-                        "Min SDK: 26 • Target SDK: 36\n\n" +
-                        "Built with Kotlin, Jetpack Compose, Material 3, Clean Architecture, Hilt, Room, DataStore, WorkManager, CameraX, UsageStatsManager, DeviceAdminReceiver, and BiometricPrompt.",
-                    style = MaterialTheme.typography.bodySmall,
-                )
+                Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                    Text(
+                        "PhoneShield v${BuildConfig.VERSION_NAME} (Code ${BuildConfig.VERSION_CODE})\n" +
+                            "Package: ${BuildConfig.APPLICATION_ID}\n" +
+                            "Min SDK: 26 • Target SDK: 36\n\n" +
+                            "Built with Kotlin, Jetpack Compose, Material 3, Clean Architecture, Hilt, Room, DataStore, WorkManager, CameraX, UsageStatsManager, DeviceAdminReceiver, and BiometricPrompt.",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
             },
             confirmButton = {
                 TextButton(onClick = { showAboutDialog = false }) { Text("OK") }
@@ -160,14 +179,16 @@ fun SettingsScreen(
             onDismissRequest = { showDeviceAdminInfoDialog = false },
             title = { Text("Device Admin API Limitations") },
             text = {
-                Text(
-                    "PhoneShield requests only the minimal watch-login Device Admin policy to receive supported failed password callbacks.\n\n" +
-                        "Important Android Limitations:\n" +
-                        "• PhoneShield never accesses your actual PIN, password, or pattern.\n" +
-                        "• On Android 10+ and certain OEM ROMs, failed unlock callbacks may be restricted for standard Device Admin apps unless running in supported profile/device contexts.\n" +
-                        "• Uninstalling the app requires deactivating Device Admin first.",
-                    style = MaterialTheme.typography.bodySmall,
-                )
+                Column(modifier = Modifier.verticalScroll(rememberScrollState())) {
+                    Text(
+                        "PhoneShield requests only the minimal watch-login Device Admin policy to receive supported failed password callbacks.\n\n" +
+                            "Important Android Limitations:\n" +
+                            "• PhoneShield never accesses your actual PIN, password, or pattern.\n" +
+                            "• On Android 10+ and certain OEM ROMs, failed unlock callbacks may be restricted for standard Device Admin apps unless running in supported profile/device contexts.\n" +
+                            "• Uninstalling the app requires deactivating Device Admin first.",
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                }
             },
             confirmButton = {
                 TextButton(onClick = { showDeviceAdminInfoDialog = false }) { Text("Understood") }
@@ -175,41 +196,16 @@ fun SettingsScreen(
         )
     }
 
-    LazyColumn(
-        modifier = modifier
-            .fillMaxSize()
-            .testTag("settings_screen"),
-        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
-    ) {
-        uiState.feedbackMessage?.let { msg ->
-            item(key = "settings_feedback") {
-                Card(
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
-                    shape = MaterialTheme.shapes.medium,
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(12.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = msg,
-                            style = MaterialTheme.typography.bodySmall,
-                            modifier = Modifier.weight(1f),
-                        )
-                        TextButton(onClick = viewModel::dismissFeedback) { Text("OK") }
-                    }
-                }
-            }
-        }
+    BoxWithConstraints(modifier = modifier.fillMaxSize()) {
+        val horizontalPad = if (maxWidth >= 600.dp) 24.dp else 16.dp
+        val isTwoColSettings = maxWidth >= 840.dp
+        val useWrappedThemeChips = maxWidth < 360.dp || fontScale >= 1.3f
 
-        item(key = "monitoring_controls_card") {
+        val monitoringCard: @Composable (Modifier) -> Unit = { cardMod ->
             SettingsSectionCard(
                 title = "Monitoring & Protection",
                 icon = Icons.Filled.Security,
+                modifier = cardMod,
             ) {
                 SettingsSwitchRow(
                     title = "Enable Device Event Monitoring",
@@ -228,6 +224,111 @@ fun SettingsScreen(
                     onCheckedChange = viewModel::setIntruderCaptureConsent,
                     testTag = "switch_intruder_consent",
                 )
+
+                HorizontalDivider(color = securityColors.cardBorder)
+
+                SettingsSwitchRow(
+                    title = "Unlock Photo Monitoring",
+                    subtitle = "Attempts front-camera capture on ACTION_USER_PRESENT via foreground service when Android permits. Unavailable captures are logged honestly.",
+                    checked = prefs.unlockPhotoMonitoringEnabled,
+                    onCheckedChange = viewModel::setUnlockPhotoMonitoringEnabled,
+                    testTag = "switch_unlock_photo_monitoring",
+                )
+
+                Surface(
+                    shape = MaterialTheme.shapes.small,
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    border = BorderStroke(1.dp, securityColors.cardBorder),
+                    modifier = Modifier.testTag("unlock_camera_policy_card"),
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        FlowRow(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.CameraFront,
+                                    contentDescription = "Front camera policy",
+                                    tint = MaterialTheme.colorScheme.primary,
+                                )
+                                Text(
+                                    text = "Camera Lens Policy",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                )
+                            }
+                            StatusBadge(
+                                label = "Front Camera Only",
+                                tone = BadgeTone.INFO,
+                                showDot = false,
+                                testTag = "front_camera_only_indicator",
+                            )
+                        }
+                        Text(
+                            text = "Rear camera fallback is permanently disabled. If the front camera is unavailable or blocked by Android OS, PhoneShield logs PHOTO_UNAVAILABLE.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        HorizontalDivider(color = securityColors.cardBorder)
+                        FlowRow(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Text(
+                                text = "Monitoring Availability",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                            StatusBadge(
+                                label = uiState.cameraAvailability.label,
+                                tone = when (uiState.cameraAvailability) {
+                                    CameraMonitoringAvailability.READY_FOREGROUND_SERVICE -> BadgeTone.SUCCESS
+                                    CameraMonitoringAvailability.FRONT_CAMERA_UNAVAILABLE,
+                                    CameraMonitoringAvailability.PERMISSION_REQUIRED -> BadgeTone.DANGER
+                                    else -> BadgeTone.STANDBY
+                                },
+                                showDot = false,
+                                testTag = "settings_camera_availability_badge",
+                            )
+                        }
+                        Text(
+                            text = uiState.cameraAvailability.detail,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = stringResource(R.string.settings_cooldown_title),
+                        style = MaterialTheme.typography.titleSmall,
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        listOf(15, 30, 60, 180, 300).forEach { seconds ->
+                            FilterChip(
+                                selected = prefs.captureCooldownSeconds == seconds,
+                                onClick = { viewModel.setCaptureCooldownSeconds(seconds) },
+                                label = { Text(if (seconds >= 60) "${seconds / 60}m" else "${seconds}s") },
+                                modifier = Modifier.testTag("cooldown_chip_$seconds"),
+                            )
+                        }
+                    }
+                }
 
                 HorizontalDivider(color = securityColors.cardBorder)
 
@@ -256,7 +357,10 @@ fun SettingsScreen(
                         text = stringResource(R.string.settings_threshold_title),
                         style = MaterialTheme.typography.titleSmall,
                     )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
                         listOf(3, 5, 10).forEach { count ->
                             FilterChip(
                                 selected = prefs.failedUnlockThreshold == count,
@@ -270,10 +374,11 @@ fun SettingsScreen(
             }
         }
 
-        item(key = "permissions_admin_card") {
+        val permissionsCard: @Composable (Modifier) -> Unit = { cardMod ->
             SettingsSectionCard(
                 title = "Permissions & System Access",
                 icon = Icons.Filled.AdminPanelSettings,
+                modifier = cardMod,
             ) {
                 PermissionActionRow(
                     title = "Device Administrator",
@@ -297,12 +402,12 @@ fun SettingsScreen(
                 PermissionActionRow(
                     title = "Camera Permission",
                     statusLabel = when {
-                        !perms.hasCameraHardware -> "Unavailable"
+                        !perms.hasFrontCamera -> "No Front Cam"
                         perms.hasCameraPermission -> "Granted"
                         else -> "Denied"
                     },
                     tone = when {
-                        !perms.hasCameraHardware -> BadgeTone.DANGER
+                        !perms.hasFrontCamera -> BadgeTone.DANGER
                         perms.hasCameraPermission -> BadgeTone.SUCCESS
                         else -> BadgeTone.STANDBY
                     },
@@ -362,10 +467,11 @@ fun SettingsScreen(
             }
         }
 
-        item(key = "appearance_biometric_card") {
+        val appearanceCard: @Composable (Modifier) -> Unit = { cardMod ->
             SettingsSectionCard(
                 title = "Appearance & App Lock",
                 icon = Icons.Filled.Palette,
+                modifier = cardMod,
             ) {
                 Text(
                     text = stringResource(R.string.settings_theme_mode),
@@ -373,22 +479,45 @@ fun SettingsScreen(
                 )
 
                 val themeModes = ThemeMode.entries
-                SingleChoiceSegmentedButtonRow(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .testTag("theme_mode_selector"),
-                ) {
-                    themeModes.forEachIndexed { index, mode ->
-                        SegmentedButton(
-                            shape = SegmentedButtonDefaults.itemShape(
-                                index = index,
-                                count = themeModes.size,
-                            ),
-                            onClick = { viewModel.setThemeMode(mode) },
-                            selected = prefs.themeMode == mode,
-                            modifier = Modifier.testTag("theme_option_${mode.name.lowercase()}"),
-                        ) {
-                            Text(mode.label, maxLines = 1)
+                if (useWrappedThemeChips) {
+                    FlowRow(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("theme_mode_selector"),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        themeModes.forEach { mode ->
+                            FilterChip(
+                                selected = prefs.themeMode == mode,
+                                onClick = { viewModel.setThemeMode(mode) },
+                                label = { Text(mode.label) },
+                                modifier = Modifier.testTag("theme_option_${mode.name.lowercase()}"),
+                            )
+                        }
+                    }
+                } else {
+                    SingleChoiceSegmentedButtonRow(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("theme_mode_selector"),
+                    ) {
+                        themeModes.forEachIndexed { index, mode ->
+                            SegmentedButton(
+                                shape = SegmentedButtonDefaults.itemShape(
+                                    index = index,
+                                    count = themeModes.size,
+                                ),
+                                onClick = { viewModel.setThemeMode(mode) },
+                                selected = prefs.themeMode == mode,
+                                modifier = Modifier.testTag("theme_option_${mode.name.lowercase()}"),
+                            ) {
+                                Text(
+                                    text = mode.label,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
                         }
                     }
                 }
@@ -419,17 +548,21 @@ fun SettingsScreen(
             }
         }
 
-        item(key = "retention_storage_card") {
+        val retentionCard: @Composable (Modifier) -> Unit = { cardMod ->
             SettingsSectionCard(
                 title = "Data Retention & Cleanup",
                 icon = Icons.Filled.Storage,
+                modifier = cardMod,
             ) {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
                         text = stringResource(R.string.settings_retention_title),
                         style = MaterialTheme.typography.titleSmall,
                     )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
                         listOf(7, 30, 90).forEach { days ->
                             FilterChip(
                                 selected = prefs.reportRetentionDays == days,
@@ -448,7 +581,41 @@ fun SettingsScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text("Delete Activity History", style = MaterialTheme.typography.bodyLarge)
+                    Text(
+                        text = "Delete All Stored Photos",
+                        style = MaterialTheme.typography.bodyLarge,
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(end = 8.dp),
+                    )
+                    TextButton(
+                        onClick = { pendingClear = ClearActionType.PHOTOS },
+                        modifier = Modifier.testTag("delete_all_stored_photos_button"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.DeleteSweep,
+                            contentDescription = "Delete all stored photos",
+                            tint = securityColors.alertRed,
+                            modifier = Modifier.padding(end = 4.dp),
+                        )
+                        Text("Delete Photos", color = securityColors.alertRed)
+                    }
+                }
+
+                HorizontalDivider(color = securityColors.cardBorder)
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "Delete Activity History",
+                        style = MaterialTheme.typography.bodyLarge,
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(end = 8.dp),
+                    )
                     TextButton(
                         onClick = { pendingClear = ClearActionType.HISTORY },
                         modifier = Modifier.testTag("clear_events_button"),
@@ -470,7 +637,13 @@ fun SettingsScreen(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Text("Delete All Application Data", style = MaterialTheme.typography.bodyLarge)
+                    Text(
+                        text = "Delete All Application Data",
+                        style = MaterialTheme.typography.bodyLarge,
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(end = 8.dp),
+                    )
                     TextButton(
                         onClick = { pendingClear = ClearActionType.ALL_DATA },
                         modifier = Modifier.testTag("delete_all_app_data_button"),
@@ -487,20 +660,20 @@ fun SettingsScreen(
             }
         }
 
-        item(key = "legal_about_card") {
+        val legalCard: @Composable (Modifier) -> Unit = { cardMod ->
             SettingsSectionCard(
                 title = "Privacy & Application Info",
                 icon = Icons.Filled.Lock,
+                modifier = cardMod,
             ) {
-                Row(
+                FlowRow(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     OutlinedButton(
                         onClick = { showPrivacyDialog = true },
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("privacy_policy_button"),
+                        modifier = Modifier.testTag("privacy_policy_button"),
                     ) {
                         Icon(
                             imageVector = Icons.Filled.PrivacyTip,
@@ -511,9 +684,7 @@ fun SettingsScreen(
                     }
                     OutlinedButton(
                         onClick = { showAboutDialog = true },
-                        modifier = Modifier
-                            .weight(1f)
-                            .testTag("about_app_button"),
+                        modifier = Modifier.testTag("about_app_button"),
                     ) {
                         Icon(
                             imageVector = Icons.Filled.Info,
@@ -525,6 +696,70 @@ fun SettingsScreen(
                 }
             }
         }
+
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .testTag("settings_screen"),
+            contentPadding = PaddingValues(horizontal = horizontalPad, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            uiState.feedbackMessage?.let { msg ->
+                item(key = "settings_feedback") {
+                    Card(
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
+                        shape = MaterialTheme.shapes.medium,
+                    ) {
+                        FlowRow(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(12.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Text(
+                                text = msg,
+                                style = MaterialTheme.typography.bodySmall,
+                                modifier = Modifier.padding(end = 8.dp),
+                            )
+                            TextButton(onClick = viewModel::dismissFeedback) { Text("OK") }
+                        }
+                    }
+                }
+            }
+
+            if (isTwoColSettings) {
+                item(key = "settings_row_1") {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(16.dp),
+                        verticalAlignment = Alignment.Top,
+                    ) {
+                        monitoringCard(Modifier.weight(1f))
+                        permissionsCard(Modifier.weight(1f))
+                    }
+                }
+                item(key = "settings_row_2") {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(16.dp),
+                        verticalAlignment = Alignment.Top,
+                    ) {
+                        appearanceCard(Modifier.weight(1f))
+                        retentionCard(Modifier.weight(1f))
+                    }
+                }
+                item(key = "legal_about_card") {
+                    legalCard(Modifier.fillMaxWidth())
+                }
+            } else {
+                item(key = "monitoring_controls_card") { monitoringCard(Modifier) }
+                item(key = "permissions_admin_card") { permissionsCard(Modifier) }
+                item(key = "appearance_biometric_card") { appearanceCard(Modifier) }
+                item(key = "retention_storage_card") { retentionCard(Modifier) }
+                item(key = "legal_about_card") { legalCard(Modifier) }
+            }
+        }
     }
 }
 
@@ -532,6 +767,7 @@ fun SettingsScreen(
 private fun SettingsSectionCard(
     title: String,
     icon: ImageVector,
+    modifier: Modifier = Modifier,
     content: @Composable () -> Unit,
 ) {
     val securityColors = LocalSecurityColors.current
@@ -540,7 +776,7 @@ private fun SettingsSectionCard(
         shape = MaterialTheme.shapes.large,
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
         border = BorderStroke(1.dp, securityColors.cardBorder),
-        modifier = Modifier.fillMaxWidth(),
+        modifier = modifier.fillMaxWidth(),
     ) {
         Column(
             modifier = Modifier
@@ -606,6 +842,7 @@ private fun SettingsSwitchRow(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun PermissionActionRow(
     title: String,
@@ -618,21 +855,24 @@ private fun PermissionActionRow(
     onSecondaryAction: (() -> Unit)? = null,
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Row(
+        FlowRow(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically,
+            verticalArrangement = Arrangement.spacedBy(6.dp),
         ) {
             Text(
                 text = title,
                 style = MaterialTheme.typography.titleSmall,
                 color = MaterialTheme.colorScheme.onSurface,
-                modifier = Modifier.weight(1f),
+                modifier = Modifier.padding(end = 8.dp),
             )
             StatusBadge(label = statusLabel, tone = tone, showDot = false)
         }
 
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
             OutlinedButton(
                 onClick = onAction,
                 modifier = Modifier.testTag(testTag),

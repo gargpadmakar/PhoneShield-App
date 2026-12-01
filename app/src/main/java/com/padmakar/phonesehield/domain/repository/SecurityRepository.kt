@@ -29,6 +29,8 @@ interface SecurityRepository {
 
     fun observeIntruderPhotos(): Flow<List<IntruderPhoto>>
 
+    fun observeUnlockAndCaptureEvents(): Flow<List<SecurityEvent>>
+
     fun observePhotoById(photoId: Long): Flow<IntruderPhoto?>
 
     fun observeAppUsageRecords(sinceEpochDay: Long): Flow<List<AppUsageRecord>>

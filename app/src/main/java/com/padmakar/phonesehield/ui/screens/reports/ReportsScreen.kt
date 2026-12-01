@@ -3,9 +3,13 @@ package com.padmakar.phonesehield.ui.screens.reports
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -20,6 +24,7 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -33,8 +38,10 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.LifecycleResumeEffect
@@ -54,7 +61,7 @@ import com.padmakar.phonesehield.ui.components.StatusBadge
 import com.padmakar.phonesehield.ui.components.formatSecurityTimestamp
 import com.padmakar.phonesehield.ui.theme.LocalSecurityColors
 
-@OptIn(ExperimentalMaterial3Api::class)
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun ReportsScreen(
     modifier: Modifier = Modifier,
@@ -64,6 +71,7 @@ fun ReportsScreen(
     val permissionHelper = remember(context) { PermissionStatusChecker(context) }
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val securityColors = LocalSecurityColors.current
+    val fontScale = LocalDensity.current.fontScale
 
     LifecycleResumeEffect(Unit) {
         viewModel.refreshUsageStats()
@@ -88,232 +96,374 @@ fun ReportsScreen(
     val screenOffCount = periodEvents.count { it.eventType == EventType.SCREEN_OFF }
     val intruderCount = overview.photos.size
 
-    LazyColumn(
-        modifier = modifier
-            .fillMaxSize()
-            .testTag("reports_screen"),
-        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
-    ) {
-        item(key = "period_selector") {
-            val periods = ReportPeriod.entries
-            SingleChoiceSegmentedButtonRow(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("reports_period_selector"),
-            ) {
-                periods.forEachIndexed { index, period ->
-                    SegmentedButton(
-                        shape = SegmentedButtonDefaults.itemShape(
-                            index = index,
-                            count = periods.size,
-                        ),
-                        onClick = { viewModel.selectPeriod(period) },
-                        selected = uiState.selectedPeriod == period,
-                        modifier = Modifier.testTag("report_period_${period.name.lowercase()}"),
+    BoxWithConstraints(modifier = modifier.fillMaxSize()) {
+        val horizontalPad = if (maxWidth >= 600.dp) 24.dp else 16.dp
+        val isExpanded = maxWidth >= 840.dp
+        val isTwoColCards = maxWidth >= 760.dp
+        val useWrappedPeriodChips = maxWidth < 340.dp || fontScale >= 1.35f
+
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .testTag("reports_screen"),
+            contentPadding = PaddingValues(horizontal = horizontalPad, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            item(key = "period_selector") {
+                val periods = ReportPeriod.entries
+                if (useWrappedPeriodChips) {
+                    FlowRow(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("reports_period_selector"),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        Text(period.label)
+                        periods.forEach { period ->
+                            FilterChip(
+                                selected = uiState.selectedPeriod == period,
+                                onClick = { viewModel.selectPeriod(period) },
+                                label = { Text(period.label) },
+                                modifier = Modifier.testTag("report_period_${period.name.lowercase()}"),
+                            )
+                        }
+                    }
+                } else {
+                    SingleChoiceSegmentedButtonRow(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("reports_period_selector"),
+                    ) {
+                        periods.forEachIndexed { index, period ->
+                            SegmentedButton(
+                                shape = SegmentedButtonDefaults.itemShape(
+                                    index = index,
+                                    count = periods.size,
+                                ),
+                                onClick = { viewModel.selectPeriod(period) },
+                                selected = uiState.selectedPeriod == period,
+                                modifier = Modifier.testTag("report_period_${period.name.lowercase()}"),
+                            ) {
+                                Text(
+                                    text = period.label,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                        }
                     }
                 }
             }
-        }
 
-        item(key = "activity_breakdown_card") {
-            Card(
-                shape = MaterialTheme.shapes.large,
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
-                border = BorderStroke(1.dp, securityColors.cardBorder),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(18.dp),
-                    verticalArrangement = Arrangement.spacedBy(14.dp),
-                ) {
+            if (isExpanded) {
+                item(key = "charts_pair") {
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(16.dp),
+                        verticalAlignment = Alignment.Top,
                     ) {
-                        Column {
+                        BreakdownReportCard(
+                            periodLabel = uiState.selectedPeriod.label,
+                            periodEventsCount = periodEvents.size,
+                            intruderCount = intruderCount,
+                            unlockCount = unlockCount,
+                            screenOnCount = screenOnCount,
+                            screenOffCount = screenOffCount,
+                            failedAuthCount = failedAuthCount,
+                            isSaving = uiState.isSaving,
+                            onSaveSnapshot = viewModel::saveReportSnapshot,
+                            modifier = Modifier.weight(1f),
+                        )
+                        TrendReportCard(
+                            dailyTrends = overview.dailyTrends,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+            } else {
+                item(key = "activity_breakdown_card") {
+                    BreakdownReportCard(
+                        periodLabel = uiState.selectedPeriod.label,
+                        periodEventsCount = periodEvents.size,
+                        intruderCount = intruderCount,
+                        unlockCount = unlockCount,
+                        screenOnCount = screenOnCount,
+                        screenOffCount = screenOffCount,
+                        failedAuthCount = failedAuthCount,
+                        isSaving = uiState.isSaving,
+                        onSaveSnapshot = viewModel::saveReportSnapshot,
+                    )
+                }
+
+                item(key = "trend_chart_card") {
+                    TrendReportCard(dailyTrends = overview.dailyTrends)
+                }
+            }
+
+            item(key = "usage_header") {
+                Text(
+                    text = "Application Usage (${uiState.selectedPeriod.label})",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = MaterialTheme.colorScheme.onBackground,
+                )
+            }
+
+            if (!uiState.hasUsageAccess) {
+                item(key = "usage_denied") {
+                    Card(
+                        shape = MaterialTheme.shapes.medium,
+                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+                        border = BorderStroke(1.dp, securityColors.cardBorder),
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(16.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
+                        ) {
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.QueryStats,
+                                    contentDescription = "Usage access required",
+                                    tint = MaterialTheme.colorScheme.primary,
+                                )
+                                Text(
+                                    text = "Usage Access Not Granted",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                )
+                            }
                             Text(
-                                text = "${uiState.selectedPeriod.label} Security Breakdown",
-                                style = MaterialTheme.typography.titleLarge,
-                                color = MaterialTheme.colorScheme.onSurface,
-                            )
-                            Text(
-                                text = "${periodEvents.size} events • $intruderCount intruder photos",
+                                text = "Grant Usage Access to view foreground application usage summaries from Android UsageStatsManager.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
+                            OutlinedButton(
+                                onClick = {
+                                    context.startActivity(permissionHelper.createUsageAccessSettingsIntent())
+                                },
+                                modifier = Modifier.testTag("reports_grant_usage_access"),
+                            ) {
+                                Text("Open Usage Access Settings")
+                            }
                         }
-                        StatusBadge(
-                            label = if (failedAuthCount > 0 || intruderCount > 0) "Alerts" else "Clean",
-                            tone = if (failedAuthCount > 0 || intruderCount > 0) BadgeTone.DANGER else BadgeTone.SUCCESS,
-                            showDot = false,
-                        )
                     }
-
-                    if (periodEvents.isEmpty() && intruderCount == 0) {
-                        Text(
-                            text = "No events recorded for this period yet. Start monitoring to populate unlock, screen, and failed-auth charts.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    } else {
-                        SecurityBreakdownBarChart(
-                            bars = listOf(
-                                BarDatum("Successful Unlocks", unlockCount, securityColors.statusGreen),
-                                BarDatum("Screen ON", screenOnCount, MaterialTheme.colorScheme.primary),
-                                BarDatum("Screen OFF", screenOffCount, securityColors.standbyAmber),
-                                BarDatum("Failed Auth", failedAuthCount, securityColors.alertRed),
-                                BarDatum("Intruder Photos", intruderCount, securityColors.alertRed),
-                            )
-                        )
-                    }
-
-                    Button(
-                        onClick = viewModel::saveReportSnapshot,
-                        enabled = !uiState.isSaving,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("generate_snapshot_button"),
+                }
+            } else if (overview.appUsage.isEmpty()) {
+                item(key = "usage_empty") {
+                    EmptySecurityState(
+                        title = "No App Usage Recorded",
+                        body = "No foreground app usage intervals were returned for this period.",
+                        icon = Icons.Filled.QueryStats,
+                    )
+                }
+            } else if (isTwoColCards) {
+                val usagePairs = overview.appUsage.take(10).chunked(2)
+                items(
+                    items = usagePairs,
+                    key = { pair -> "report_usage_pair_${pair.joinToString("_") { it.packageName }}" },
+                ) { pair ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        Icon(
-                            imageVector = Icons.Filled.Addchart,
-                            contentDescription = null,
-                            modifier = Modifier.padding(end = 8.dp),
-                        )
-                        Text(stringResource(R.string.reports_generate_snapshot))
+                        pair.forEach { record ->
+                            AppUsageRecordRow(
+                                record = record,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                        if (pair.size == 1) {
+                            Spacer(modifier = Modifier.weight(1f))
+                        }
                     }
+                }
+            } else {
+                items(
+                    items = overview.appUsage.take(10),
+                    key = { "report_usage_${it.packageName}" },
+                ) { record ->
+                    AppUsageRecordRow(record = record)
+                }
+            }
+
+            item(key = "snapshots_header") {
+                Text(
+                    text = "Saved Audit Snapshots",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = MaterialTheme.colorScheme.onBackground,
+                )
+            }
+
+            if (overview.snapshots.isEmpty()) {
+                item(key = "reports_empty") {
+                    EmptySecurityState(
+                        title = stringResource(R.string.reports_empty_title),
+                        body = stringResource(R.string.reports_empty_body),
+                        icon = Icons.Filled.Assessment,
+                        badgeLabel = "0 Snapshots Archived",
+                        testTag = "reports_empty_state",
+                    )
+                }
+            } else if (isTwoColCards) {
+                val snapshotPairs = overview.snapshots.chunked(2)
+                items(
+                    items = snapshotPairs,
+                    key = { pair -> "snap_pair_${pair.joinToString("_") { it.id.toString() }}" },
+                ) { pair ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    ) {
+                        pair.forEach { snapshot ->
+                            SnapshotRowCard(
+                                snapshot = snapshot,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                        if (pair.size == 1) {
+                            Spacer(modifier = Modifier.weight(1f))
+                        }
+                    }
+                }
+            } else {
+                items(
+                    items = overview.snapshots,
+                    key = { "snap_${it.id}" },
+                ) { snapshot ->
+                    SnapshotRowCard(snapshot = snapshot)
                 }
             }
         }
+    }
+}
 
-        item(key = "trend_chart_card") {
-            Card(
-                shape = MaterialTheme.shapes.large,
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
-                border = BorderStroke(1.dp, securityColors.cardBorder),
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun BreakdownReportCard(
+    periodLabel: String,
+    periodEventsCount: Int,
+    intruderCount: Int,
+    unlockCount: Int,
+    screenOnCount: Int,
+    screenOffCount: Int,
+    failedAuthCount: Int,
+    isSaving: Boolean,
+    onSaveSnapshot: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val securityColors = LocalSecurityColors.current
+
+    Card(
+        shape = MaterialTheme.shapes.large,
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+        border = BorderStroke(1.dp, securityColors.cardBorder),
+        modifier = modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
+        ) {
+            FlowRow(
                 modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(18.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
+                Column(modifier = Modifier.padding(end = 8.dp)) {
                     Text(
-                        text = "Authentication & Screen Trends",
-                        style = MaterialTheme.typography.titleMedium,
+                        text = "$periodLabel Security Breakdown",
+                        style = MaterialTheme.typography.titleLarge,
                         color = MaterialTheme.colorScheme.onSurface,
                     )
-                    SecurityTrendChart(points = overview.dailyTrends)
+                    Text(
+                        text = "$periodEventsCount events • $intruderCount intruder photos",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
                 }
-            }
-        }
-
-        item(key = "usage_header") {
-            Text(
-                text = "Application Usage (${uiState.selectedPeriod.label})",
-                style = MaterialTheme.typography.titleLarge,
-                color = MaterialTheme.colorScheme.onBackground,
-            )
-        }
-
-        if (!uiState.hasUsageAccess) {
-            item(key = "usage_denied") {
-                Card(
-                    shape = MaterialTheme.shapes.medium,
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
-                    border = BorderStroke(1.dp, securityColors.cardBorder),
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        Row(
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.QueryStats,
-                                contentDescription = "Usage access required",
-                                tint = MaterialTheme.colorScheme.primary,
-                            )
-                            Text(
-                                text = "Usage Access Not Granted",
-                                style = MaterialTheme.typography.titleSmall,
-                                color = MaterialTheme.colorScheme.onSurface,
-                            )
-                        }
-                        Text(
-                            text = "Grant Usage Access to view foreground application usage summaries from Android UsageStatsManager.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                        OutlinedButton(
-                            onClick = {
-                                context.startActivity(permissionHelper.createUsageAccessSettingsIntent())
-                            },
-                            modifier = Modifier.testTag("reports_grant_usage_access"),
-                        ) {
-                            Text("Open Usage Access Settings")
-                        }
-                    }
-                }
-            }
-        } else if (overview.appUsage.isEmpty()) {
-            item(key = "usage_empty") {
-                EmptySecurityState(
-                    title = "No App Usage Recorded",
-                    body = "No foreground app usage intervals were returned for this period.",
-                    icon = Icons.Filled.QueryStats,
+                StatusBadge(
+                    label = if (failedAuthCount > 0 || intruderCount > 0) "Alerts" else "Clean",
+                    tone = if (failedAuthCount > 0 || intruderCount > 0) BadgeTone.DANGER else BadgeTone.SUCCESS,
+                    showDot = false,
                 )
             }
-        } else {
-            items(
-                items = overview.appUsage.take(10),
-                key = { "report_usage_${it.packageName}" },
-            ) { record ->
-                AppUsageRecordRow(record = record)
-            }
-        }
 
-        item(key = "snapshots_header") {
-            Text(
-                text = "Saved Audit Snapshots",
-                style = MaterialTheme.typography.titleLarge,
-                color = MaterialTheme.colorScheme.onBackground,
-            )
-        }
-
-        if (overview.snapshots.isEmpty()) {
-            item(key = "reports_empty") {
-                EmptySecurityState(
-                    title = stringResource(R.string.reports_empty_title),
-                    body = stringResource(R.string.reports_empty_body),
-                    icon = Icons.Filled.Assessment,
-                    badgeLabel = "0 Snapshots Archived",
-                    testTag = "reports_empty_state",
+            if (periodEventsCount == 0 && intruderCount == 0) {
+                Text(
+                    text = "No events recorded for this period yet. Start monitoring to populate unlock, screen, and failed-auth charts.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            } else {
+                SecurityBreakdownBarChart(
+                    bars = listOf(
+                        BarDatum("Successful Unlocks", unlockCount, securityColors.statusGreen),
+                        BarDatum("Screen ON", screenOnCount, MaterialTheme.colorScheme.primary),
+                        BarDatum("Screen OFF", screenOffCount, securityColors.standbyAmber),
+                        BarDatum("Failed Auth", failedAuthCount, securityColors.alertRed),
+                        BarDatum("Intruder Photos", intruderCount, securityColors.alertRed),
+                    )
                 )
             }
-        } else {
-            items(
-                items = overview.snapshots,
-                key = { "snap_${it.id}" },
-            ) { snapshot ->
-                SnapshotRowCard(snapshot = snapshot)
+
+            Button(
+                onClick = onSaveSnapshot,
+                enabled = !isSaving,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("generate_snapshot_button"),
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Addchart,
+                    contentDescription = null,
+                    modifier = Modifier.padding(end = 8.dp),
+                )
+                Text(stringResource(R.string.reports_generate_snapshot))
             }
         }
     }
 }
 
 @Composable
-private fun SnapshotRowCard(snapshot: SecurityReportSnapshot) {
+private fun TrendReportCard(
+    dailyTrends: List<com.padmakar.phonesehield.domain.model.DailyTrendPoint>,
+    modifier: Modifier = Modifier,
+) {
+    val securityColors = LocalSecurityColors.current
+
+    Card(
+        shape = MaterialTheme.shapes.large,
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+        border = BorderStroke(1.dp, securityColors.cardBorder),
+        modifier = modifier.fillMaxWidth(),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(18.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Text(
+                text = "Authentication & Screen Trends",
+                style = MaterialTheme.typography.titleMedium,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+            SecurityTrendChart(points = dailyTrends)
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun SnapshotRowCard(
+    snapshot: SecurityReportSnapshot,
+    modifier: Modifier = Modifier,
+) {
     val securityColors = LocalSecurityColors.current
     val hasRisk = snapshot.suspiciousEventsCount > 0 || snapshot.intruderCapturesCount > 0
 
@@ -321,7 +471,7 @@ private fun SnapshotRowCard(snapshot: SecurityReportSnapshot) {
         shape = MaterialTheme.shapes.medium,
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
         border = BorderStroke(1.dp, securityColors.cardBorder),
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
             .testTag("snapshot_card_${snapshot.id}"),
     ) {
@@ -331,16 +481,16 @@ private fun SnapshotRowCard(snapshot: SecurityReportSnapshot) {
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Row(
+            FlowRow(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
+                verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 Text(
                     text = snapshot.title,
                     style = MaterialTheme.typography.titleMedium,
                     color = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.weight(1f),
+                    modifier = Modifier.padding(end = 8.dp),
                 )
                 StatusBadge(
                     label = snapshot.postureLabel,

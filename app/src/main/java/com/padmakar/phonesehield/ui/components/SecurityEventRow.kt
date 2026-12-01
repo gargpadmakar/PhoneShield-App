@@ -5,9 +5,14 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -33,12 +38,14 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import com.padmakar.phonesehield.domain.model.CaptureStatus
 import com.padmakar.phonesehield.domain.model.DetectionMethod
 import com.padmakar.phonesehield.domain.model.EventSeverity
 import com.padmakar.phonesehield.domain.model.EventType
 import com.padmakar.phonesehield.domain.model.SecurityEvent
 import com.padmakar.phonesehield.ui.theme.LocalSecurityColors
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SecurityEventRow(
     event: SecurityEvent,
@@ -93,6 +100,7 @@ fun SecurityEventRow(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .height(IntrinsicSize.Min)
                 .padding(14.dp),
             verticalAlignment = Alignment.Top,
             horizontalArrangement = Arrangement.spacedBy(12.dp),
@@ -100,7 +108,8 @@ fun SecurityEventRow(
             Box(
                 modifier = Modifier
                     .width(4.dp)
-                    .height(52.dp)
+                    .fillMaxHeight()
+                    .heightIn(min = 44.dp)
                     .clip(RoundedCornerShape(4.dp))
                     .background(accentColor),
             )
@@ -124,24 +133,39 @@ fun SecurityEventRow(
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                Row(
+                FlowRow(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     Text(
                         text = event.title,
                         style = MaterialTheme.typography.titleMedium,
                         color = MaterialTheme.colorScheme.onSurface,
-                        modifier = Modifier
-                            .weight(1f)
-                            .padding(end = 8.dp),
+                        modifier = Modifier.padding(end = 8.dp),
                     )
-                    StatusBadge(
-                        label = event.detectionMethod.displayName,
-                        tone = badgeTone,
-                        showDot = false,
-                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        StatusBadge(
+                            label = event.detectionMethod.displayName,
+                            tone = badgeTone,
+                            showDot = false,
+                        )
+                        event.captureStatus?.let { status ->
+                            StatusBadge(
+                                label = status.displayName,
+                                tone = when (status) {
+                                    CaptureStatus.CAPTURED -> BadgeTone.SUCCESS
+                                    CaptureStatus.PHOTO_UNAVAILABLE,
+                                    CaptureStatus.SKIPPED -> BadgeTone.STANDBY
+                                    CaptureStatus.FAILED -> BadgeTone.DANGER
+                                },
+                                showDot = false,
+                            )
+                        }
+                    }
                 }
 
                 Text(
@@ -150,16 +174,16 @@ fun SecurityEventRow(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
 
-                Row(
+                FlowRow(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
                     Text(
                         text = "${event.eventType.displayName} • ${formatSecurityTimestamp(event.timestampMillis)}",
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier.padding(end = 8.dp),
                     )
 
                     if (!event.isAcknowledged && isSuspicious && onAcknowledge != null) {

@@ -19,6 +19,10 @@ interface PreferencesRepository {
 
     suspend fun setIntruderCaptureConsent(granted: Boolean)
 
+    suspend fun setUnlockPhotoMonitoringEnabled(enabled: Boolean)
+
+    suspend fun setCaptureCooldownSeconds(seconds: Int)
+
     suspend fun setFailedUnlockThreshold(threshold: Int)
 
     suspend fun setReportRetentionDays(days: Int)

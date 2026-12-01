@@ -24,7 +24,7 @@ import com.padmakar.phonesehield.data.local.entity.SecurityReportEntity
         MonitoringConfigurationEntity::class,
         SecurityReportEntity::class,
     ],
-    version = 2,
+    version = 3,
     exportSchema = false,
 )
 @TypeConverters(SecurityTypeConverters::class)
@@ -142,6 +142,26 @@ abstract class PhoneShieldDatabase : RoomDatabase() {
                         `updatedAtMillis` INTEGER NOT NULL,
                         PRIMARY KEY(`id`)
                     )
+                    """.trimIndent()
+                )
+            }
+        }
+
+        val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `security_events` ADD COLUMN `captureStatus` TEXT")
+                db.execSQL("ALTER TABLE `security_events` ADD COLUMN `captureFailureReason` TEXT")
+                db.execSQL("ALTER TABLE `security_events` ADD COLUMN `photoPath` TEXT")
+                db.execSQL(
+                    """
+                    UPDATE `security_events`
+                    SET `captureStatus` = 'CAPTURED',
+                        `photoPath` = (
+                            SELECT `filePath`
+                            FROM `intruder_photos`
+                            WHERE `intruder_photos`.`id` = `security_events`.`relatedPhotoId`
+                        )
+                    WHERE `relatedPhotoId` IS NOT NULL
                     """.trimIndent()
                 )
             }

@@ -22,6 +22,8 @@ class SecurityPreferencesDataSource @Inject constructor(
         val HIGH_CONTRAST_ALERTS = booleanPreferencesKey("high_contrast_alerts")
         val BIOMETRIC_LOCK_ENABLED = booleanPreferencesKey("biometric_lock_enabled")
         val INTRUDER_CAPTURE_CONSENT = booleanPreferencesKey("intruder_capture_consent")
+        val UNLOCK_PHOTO_MONITORING_ENABLED = booleanPreferencesKey("unlock_photo_monitoring_enabled")
+        val CAPTURE_COOLDOWN_SECONDS = intPreferencesKey("capture_cooldown_seconds")
         val FAILED_UNLOCK_THRESHOLD = intPreferencesKey("failed_unlock_threshold")
         val REPORT_RETENTION_DAYS = intPreferencesKey("report_retention_days")
     }
@@ -36,6 +38,8 @@ class SecurityPreferencesDataSource @Inject constructor(
             highContrastAlerts = prefs[Keys.HIGH_CONTRAST_ALERTS] ?: true,
             biometricLockEnabled = prefs[Keys.BIOMETRIC_LOCK_ENABLED] ?: false,
             intruderCaptureConsent = prefs[Keys.INTRUDER_CAPTURE_CONSENT] ?: false,
+            unlockPhotoMonitoringEnabled = prefs[Keys.UNLOCK_PHOTO_MONITORING_ENABLED] ?: false,
+            captureCooldownSeconds = prefs[Keys.CAPTURE_COOLDOWN_SECONDS] ?: 30,
             failedUnlockThreshold = prefs[Keys.FAILED_UNLOCK_THRESHOLD] ?: 3,
             reportRetentionDays = prefs[Keys.REPORT_RETENTION_DAYS] ?: 30,
         )
@@ -63,6 +67,14 @@ class SecurityPreferencesDataSource @Inject constructor(
 
     suspend fun setIntruderCaptureConsent(granted: Boolean) {
         dataStore.edit { it[Keys.INTRUDER_CAPTURE_CONSENT] = granted }
+    }
+
+    suspend fun setUnlockPhotoMonitoringEnabled(enabled: Boolean) {
+        dataStore.edit { it[Keys.UNLOCK_PHOTO_MONITORING_ENABLED] = enabled }
+    }
+
+    suspend fun setCaptureCooldownSeconds(seconds: Int) {
+        dataStore.edit { it[Keys.CAPTURE_COOLDOWN_SECONDS] = seconds.coerceIn(5, 3600) }
     }
 
     suspend fun setFailedUnlockThreshold(threshold: Int) {

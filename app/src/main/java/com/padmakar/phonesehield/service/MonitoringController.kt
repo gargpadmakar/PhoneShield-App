@@ -26,13 +26,24 @@ class MonitoringController @Inject constructor(
     private val _isServiceRunning = MutableStateFlow(false)
     val isServiceRunning: StateFlow<Boolean> = _isServiceRunning.asStateFlow()
 
+    private val _isCameraFgsActive = MutableStateFlow(false)
+    val isCameraFgsActive: StateFlow<Boolean> = _isCameraFgsActive.asStateFlow()
+
     fun updateRunningState(running: Boolean) {
         _isServiceRunning.value = running
+        if (!running) {
+            _isCameraFgsActive.value = false
+        }
     }
 
-    fun startMonitoring(): MonitoringStartResult {
+    fun updateCameraFgsState(active: Boolean) {
+        _isCameraFgsActive.value = active
+    }
+
+    fun startMonitoring(requestCameraFgs: Boolean = false): MonitoringStartResult {
         val intent = Intent(context, PhoneShieldMonitoringService::class.java).apply {
             action = PhoneShieldMonitoringService.ACTION_START_MONITORING
+            putExtra(PhoneShieldMonitoringService.EXTRA_REQUEST_CAMERA_FGS, requestCameraFgs)
         }
         return try {
             ContextCompat.startForegroundService(context, intent)
@@ -44,6 +55,22 @@ class MonitoringController @Inject constructor(
         }
     }
 
+    fun refreshCameraMonitoringMode(enableCameraFgs: Boolean) {
+        if (!_isServiceRunning.value) {
+            _isCameraFgsActive.value = false
+            return
+        }
+        val intent = Intent(context, PhoneShieldMonitoringService::class.java).apply {
+            action = PhoneShieldMonitoringService.ACTION_REFRESH_CAMERA_MODE
+            putExtra(PhoneShieldMonitoringService.EXTRA_REQUEST_CAMERA_FGS, enableCameraFgs)
+        }
+        runCatching {
+            ContextCompat.startForegroundService(context, intent)
+        }.onFailure {
+            _isCameraFgsActive.value = false
+        }
+    }
+
     fun stopMonitoring() {
         val intent = Intent(context, PhoneShieldMonitoringService::class.java).apply {
             action = PhoneShieldMonitoringService.ACTION_STOP_MONITORING
@@ -52,6 +79,7 @@ class MonitoringController @Inject constructor(
             context.startService(intent)
         }.onFailure {
             _isServiceRunning.value = false
+            _isCameraFgsActive.value = false
         }
     }
 

@@ -95,18 +95,22 @@ class ViewModelUnitTest {
     }
 
     @Test
-    fun `preferences repository persists theme, threshold, retention, and reset`() = runTest {
+    fun `preferences repository persists theme, unlock capture, cooldown, threshold, retention, and reset`() = runTest {
         val prefsRepo = FakePreferencesRepository()
         prefsRepo.setThemeMode(ThemeMode.LIGHT)
         prefsRepo.setFailedUnlockThreshold(5)
         prefsRepo.setReportRetentionDays(90)
         prefsRepo.setBiometricLockEnabled(true)
+        prefsRepo.setUnlockPhotoMonitoringEnabled(true)
+        prefsRepo.setCaptureCooldownSeconds(180)
 
         val updated = prefsRepo.observePreferences().first()
         assertEquals(ThemeMode.LIGHT, updated.themeMode)
         assertEquals(5, updated.failedUnlockThreshold)
         assertEquals(90, updated.reportRetentionDays)
         assertEquals(true, updated.biometricLockEnabled)
+        assertEquals(true, updated.unlockPhotoMonitoringEnabled)
+        assertEquals(180, updated.captureCooldownSeconds)
 
         prefsRepo.resetAllPreferences()
         val reset = prefsRepo.observePreferences().first()
@@ -114,6 +118,8 @@ class ViewModelUnitTest {
         assertEquals(3, reset.failedUnlockThreshold)
         assertEquals(30, reset.reportRetentionDays)
         assertEquals(false, reset.biometricLockEnabled)
+        assertEquals(false, reset.unlockPhotoMonitoringEnabled)
+        assertEquals(30, reset.captureCooldownSeconds)
     }
 
     @Test
@@ -128,20 +134,16 @@ class ViewModelUnitTest {
         val job = launch { mainViewModel.shellState.collect { } }
         advanceUntilIdle()
 
-        // Default: biometric lock disabled -> unlocked immediately
         assertEquals(true, mainViewModel.shellState.value.isBiometricUnlocked)
 
-        // Enable biometric lock -> requires authentication
         prefsRepo.setBiometricLockEnabled(true)
         advanceUntilIdle()
         assertEquals(false, mainViewModel.shellState.value.isBiometricUnlocked)
 
-        // Authenticate -> unlocked
         mainViewModel.onBiometricAuthenticated()
         advanceUntilIdle()
         assertEquals(true, mainViewModel.shellState.value.isBiometricUnlocked)
 
-        // Backgrounding re-locks when biometric lock is enabled
         mainViewModel.onAppBackgroundedIfLocked()
         advanceUntilIdle()
         assertEquals(false, mainViewModel.shellState.value.isBiometricUnlocked)

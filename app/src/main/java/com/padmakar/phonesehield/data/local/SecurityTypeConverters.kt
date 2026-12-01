@@ -1,6 +1,7 @@
 package com.padmakar.phonesehield.data.local
 
 import androidx.room.TypeConverter
+import com.padmakar.phonesehield.domain.model.CaptureStatus
 import com.padmakar.phonesehield.domain.model.DetectionMethod
 import com.padmakar.phonesehield.domain.model.EventSeverity
 import com.padmakar.phonesehield.domain.model.EventType
@@ -26,4 +27,11 @@ class SecurityTypeConverters {
     @TypeConverter
     fun toSeverity(value: String): EventSeverity =
         runCatching { EventSeverity.valueOf(value) }.getOrDefault(EventSeverity.INFO)
+
+    @TypeConverter
+    fun fromCaptureStatus(status: CaptureStatus?): String? = status?.name
+
+    @TypeConverter
+    fun toCaptureStatus(value: String?): CaptureStatus? =
+        value?.let { runCatching { CaptureStatus.valueOf(it) }.getOrNull() }
 }

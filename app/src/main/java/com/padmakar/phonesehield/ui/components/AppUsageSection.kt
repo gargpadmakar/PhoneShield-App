@@ -9,6 +9,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -34,6 +36,7 @@ import androidx.compose.ui.unit.dp
 import com.padmakar.phonesehield.domain.model.AppUsageRecord
 import com.padmakar.phonesehield.ui.theme.LocalSecurityColors
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun AppUsageRecordRow(
     record: AppUsageRecord,
@@ -87,35 +90,41 @@ fun AppUsageRecordRow(
                 }
             }
 
-            Column(
+            FlowRow(
                 modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(2.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalArrangement = Arrangement.spacedBy(6.dp),
             ) {
-                Text(
-                    text = record.appName,
-                    style = MaterialTheme.typography.titleSmall,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    text = if (record.lastTimeUsedMillis > 0L) {
-                        "Last used ${formatSecurityTimestamp(record.lastTimeUsedMillis)}"
-                    } else {
-                        record.packageName
-                    },
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
+                Column(
+                    modifier = Modifier.padding(end = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    Text(
+                        text = record.appName,
+                        style = MaterialTheme.typography.titleSmall,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        text = if (record.lastTimeUsedMillis > 0L) {
+                            "Last used ${formatSecurityTimestamp(record.lastTimeUsedMillis)}"
+                        } else {
+                            record.packageName
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+
+                StatusBadge(
+                    label = formatUsageDuration(record.usageDurationMillis),
+                    tone = BadgeTone.INFO,
+                    showDot = false,
                 )
             }
-
-            StatusBadge(
-                label = formatUsageDuration(record.usageDurationMillis),
-                tone = BadgeTone.INFO,
-                showDot = false,
-            )
         }
     }
 }

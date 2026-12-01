@@ -7,9 +7,13 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -55,6 +59,7 @@ import com.padmakar.phonesehield.ui.components.ShieldStatusHeroCard
 import com.padmakar.phonesehield.ui.components.formatSecurityTimestamp
 import com.padmakar.phonesehield.ui.theme.LocalSecurityColors
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun DashboardScreen(
     onNavigateToHistory: () -> Unit,
@@ -94,341 +99,409 @@ fun DashboardScreen(
             val overview = state.overview
             val summary = overview.summary
 
-            LazyColumn(
-                modifier = modifier
-                    .fillMaxSize()
-                    .testTag("dashboard_screen"),
-                contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp),
-            ) {
-                item(key = "hero_card") {
-                    ShieldStatusHeroCard(
-                        summary = summary,
-                        isMonitoringActive = state.isServiceRunning,
-                        monitoringDurationMillis = state.liveMonitoringDurationMillis,
-                        onToggleMonitoring = {
-                            if (!state.isServiceRunning &&
-                                Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
-                                !overview.permissions.hasNotificationPermission
-                            ) {
-                                notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-                            } else {
-                                viewModel.toggleMonitoring()
-                            }
-                        },
-                    )
+            BoxWithConstraints(modifier = modifier.fillMaxSize()) {
+                val horizontalPad = if (maxWidth >= 600.dp) 24.dp else 16.dp
+                val metricColumns = when {
+                    maxWidth < 340.dp -> 1
+                    maxWidth < 760.dp -> 2
+                    else -> 4
                 }
+                val isTwoColContent = maxWidth >= 760.dp
 
-                state.monitoringErrorMessage?.let { errorMsg ->
-                    item(key = "monitoring_error") {
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .testTag("dashboard_screen"),
+                    contentPadding = PaddingValues(horizontal = horizontalPad, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(16.dp),
+                ) {
+                    item(key = "hero_card") {
+                        ShieldStatusHeroCard(
+                            summary = summary,
+                            isMonitoringActive = state.isServiceRunning,
+                            isCameraFgsActive = state.isCameraFgsActive,
+                            monitoringDurationMillis = state.liveMonitoringDurationMillis,
+                            onToggleMonitoring = {
+                                if (!state.isServiceRunning &&
+                                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                                    !overview.permissions.hasNotificationPermission
+                                ) {
+                                    notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                } else {
+                                    viewModel.toggleMonitoring()
+                                }
+                            },
+                        )
+                    }
+
+                    state.monitoringErrorMessage?.let { errorMsg ->
+                        item(key = "monitoring_error") {
+                            Card(
+                                colors = CardDefaults.cardColors(containerColor = securityColors.alertRedContainer),
+                                border = BorderStroke(1.dp, securityColors.alertRed),
+                                shape = MaterialTheme.shapes.medium,
+                            ) {
+                                FlowRow(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(14.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Text(
+                                        text = errorMsg,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = securityColors.alertRed,
+                                        modifier = Modifier.padding(end = 8.dp),
+                                    )
+                                    TextButton(onClick = viewModel::dismissError) {
+                                        Text("Dismiss")
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    item(key = "metrics_grid") {
+                        val metricItems = listOf<@Composable (Modifier) -> Unit>(
+                            { itemModifier ->
+                                SecurityMetricTile(
+                                    title = "Device Events",
+                                    value = summary.totalEventsCount.toString(),
+                                    icon = Icons.Filled.History,
+                                    accentColor = securityColors.statusGreen,
+                                    subtitle = "${summary.screenOnCount} ON • ${summary.screenOffCount} OFF",
+                                    onClick = onNavigateToHistory,
+                                    testTag = "metric_total_events",
+                                    modifier = itemModifier,
+                                )
+                            },
+                            { itemModifier ->
+                                SecurityMetricTile(
+                                    title = "Failed Auth",
+                                    value = summary.failedAuthCount.toString(),
+                                    icon = Icons.Filled.GppMaybe,
+                                    accentColor = if (summary.failedAuthCount > 0) {
+                                        securityColors.alertRed
+                                    } else {
+                                        securityColors.statusGreen
+                                    },
+                                    subtitle = if (overview.permissions.isDeviceAdminActive) {
+                                        "Admin active"
+                                    } else {
+                                        "Admin off"
+                                    },
+                                    onClick = onNavigateToHistory,
+                                    testTag = "metric_suspicious_events",
+                                    modifier = itemModifier,
+                                )
+                            },
+                            { itemModifier ->
+                                SecurityMetricTile(
+                                    title = "Unlocks",
+                                    value = summary.unlockCount.toString(),
+                                    icon = Icons.Filled.LockOpen,
+                                    accentColor = MaterialTheme.colorScheme.primary,
+                                    subtitle = "Verified unlocks",
+                                    onClick = onNavigateToHistory,
+                                    testTag = "metric_unlocks",
+                                    modifier = itemModifier,
+                                )
+                            },
+                            { itemModifier ->
+                                SecurityMetricTile(
+                                    title = "Intruder Photos",
+                                    value = summary.intruderPhotoCount.toString(),
+                                    icon = Icons.Filled.CameraAlt,
+                                    accentColor = if (summary.unreviewedPhotoCount > 0) {
+                                        securityColors.alertRed
+                                    } else {
+                                        securityColors.standbyAmber
+                                    },
+                                    subtitle = if (summary.unreviewedPhotoCount > 0) {
+                                        "${summary.unreviewedPhotoCount} unreviewed"
+                                    } else {
+                                        "App-private vault"
+                                    },
+                                    onClick = onNavigateToGallery,
+                                    testTag = "metric_captures",
+                                    modifier = itemModifier,
+                                )
+                            },
+                        )
+
+                        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            metricItems.chunked(metricColumns).forEach { rowItems ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                                ) {
+                                    rowItems.forEach { renderTile ->
+                                        renderTile(Modifier.weight(1f))
+                                    }
+                                    repeat(metricColumns - rowItems.size) {
+                                        Spacer(modifier = Modifier.weight(1f))
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    item(key = "last_suspicious_card") {
+                        val lastSuspicious = summary.lastSuspiciousEvent
                         Card(
-                            colors = CardDefaults.cardColors(containerColor = securityColors.alertRedContainer),
-                            border = BorderStroke(1.dp, securityColors.alertRed),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("last_suspicious_card"),
                             shape = MaterialTheme.shapes.medium,
+                            colors = CardDefaults.cardColors(
+                                containerColor = if (lastSuspicious != null) {
+                                    securityColors.alertRedContainer.copy(alpha = 0.65f)
+                                } else {
+                                    MaterialTheme.colorScheme.surfaceContainer
+                                },
+                            ),
+                            border = BorderStroke(
+                                1.dp,
+                                if (lastSuspicious != null) securityColors.alertRed.copy(alpha = 0.5f)
+                                else securityColors.cardBorder,
+                            ),
                         ) {
                             Row(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .padding(14.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
                                 verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                Text(
-                                    text = errorMsg,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = securityColors.alertRed,
-                                    modifier = Modifier.weight(1f),
+                                Icon(
+                                    imageVector = if (lastSuspicious != null) Icons.Filled.Warning else Icons.Filled.Shield,
+                                    contentDescription = "Last suspicious activity",
+                                    tint = if (lastSuspicious != null) securityColors.alertRed else securityColors.statusGreen,
                                 )
-                                TextButton(onClick = viewModel::dismissError) {
-                                    Text("Dismiss")
-                                }
-                            }
-                        }
-                    }
-                }
-
-                item(key = "metrics_grid") {
-                    Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        ) {
-                            SecurityMetricTile(
-                                title = "Device Events",
-                                value = summary.totalEventsCount.toString(),
-                                icon = Icons.Filled.History,
-                                accentColor = securityColors.statusGreen,
-                                subtitle = "${summary.screenOnCount} ON • ${summary.screenOffCount} OFF",
-                                onClick = onNavigateToHistory,
-                                testTag = "metric_total_events",
-                                modifier = Modifier.weight(1f),
-                            )
-                            SecurityMetricTile(
-                                title = "Failed Auth",
-                                value = summary.failedAuthCount.toString(),
-                                icon = Icons.Filled.GppMaybe,
-                                accentColor = if (summary.failedAuthCount > 0) {
-                                    securityColors.alertRed
-                                } else {
-                                    securityColors.statusGreen
-                                },
-                                subtitle = if (overview.permissions.isDeviceAdminActive) {
-                                    "Admin active"
-                                } else {
-                                    "Admin off"
-                                },
-                                onClick = onNavigateToHistory,
-                                testTag = "metric_suspicious_events",
-                                modifier = Modifier.weight(1f),
-                            )
-                        }
-
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                        ) {
-                            SecurityMetricTile(
-                                title = "Unlocks",
-                                value = summary.unlockCount.toString(),
-                                icon = Icons.Filled.LockOpen,
-                                accentColor = MaterialTheme.colorScheme.primary,
-                                subtitle = "Verified unlocks",
-                                onClick = onNavigateToHistory,
-                                testTag = "metric_unlocks",
-                                modifier = Modifier.weight(1f),
-                            )
-                            SecurityMetricTile(
-                                title = "Intruder Photos",
-                                value = summary.intruderPhotoCount.toString(),
-                                icon = Icons.Filled.CameraAlt,
-                                accentColor = if (summary.unreviewedPhotoCount > 0) {
-                                    securityColors.alertRed
-                                } else {
-                                    securityColors.standbyAmber
-                                },
-                                subtitle = if (summary.unreviewedPhotoCount > 0) {
-                                    "${summary.unreviewedPhotoCount} unreviewed"
-                                } else {
-                                    "App-private vault"
-                                },
-                                onClick = onNavigateToGallery,
-                                testTag = "metric_captures",
-                                modifier = Modifier.weight(1f),
-                            )
-                        }
-                    }
-                }
-
-                item(key = "last_suspicious_card") {
-                    val lastSuspicious = summary.lastSuspiciousEvent
-                    Card(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .testTag("last_suspicious_card"),
-                        shape = MaterialTheme.shapes.medium,
-                        colors = CardDefaults.cardColors(
-                            containerColor = if (lastSuspicious != null) {
-                                securityColors.alertRedContainer.copy(alpha = 0.65f)
-                            } else {
-                                MaterialTheme.colorScheme.surfaceContainer
-                            },
-                        ),
-                        border = BorderStroke(
-                            1.dp,
-                            if (lastSuspicious != null) securityColors.alertRed.copy(alpha = 0.5f)
-                            else securityColors.cardBorder,
-                        ),
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(14.dp),
-                            horizontalArrangement = Arrangement.spacedBy(12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Icon(
-                                imageVector = if (lastSuspicious != null) Icons.Filled.Warning else Icons.Filled.Shield,
-                                contentDescription = "Last suspicious activity",
-                                tint = if (lastSuspicious != null) securityColors.alertRed else securityColors.statusGreen,
-                            )
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text(
-                                    text = "Last Suspicious Activity",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                )
-                                Text(
-                                    text = if (lastSuspicious != null) {
-                                        "${lastSuspicious.title} • ${formatSecurityTimestamp(lastSuspicious.timestampMillis)}"
-                                    } else {
-                                        "No suspicious events or intruder photos recorded."
-                                    },
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                        }
-                    }
-                }
-
-                item(key = "app_usage_header") {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = "Today's App Usage",
-                            style = MaterialTheme.typography.titleLarge,
-                            color = MaterialTheme.colorScheme.onBackground,
-                        )
-                        TextButton(
-                            onClick = onNavigateToReports,
-                            modifier = Modifier.testTag("dashboard_view_usage_reports"),
-                        ) {
-                            Text("Full Usage")
-                        }
-                    }
-                }
-
-                if (!overview.permissions.hasUsageAccess) {
-                    item(key = "usage_permission_card") {
-                        Card(
-                            shape = MaterialTheme.shapes.medium,
-                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
-                            border = BorderStroke(1.dp, securityColors.cardBorder),
-                            modifier = Modifier.testTag("dashboard_usage_permission_card"),
-                        ) {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(16.dp),
-                                verticalArrangement = Arrangement.spacedBy(10.dp),
-                            ) {
-                                Row(
-                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Filled.QueryStats,
-                                        contentDescription = "Usage Access",
-                                        tint = MaterialTheme.colorScheme.primary,
-                                    )
+                                Column(modifier = Modifier.weight(1f)) {
                                     Text(
-                                        text = "Usage Access Permission Required",
+                                        text = "Last Suspicious Activity",
                                         style = MaterialTheme.typography.titleSmall,
                                         color = MaterialTheme.colorScheme.onSurface,
                                     )
-                                }
-                                Text(
-                                    text = "Android requires explicit Usage Access permission to summarize app usage intervals via UsageStatsManager. Real-time keylogging or unrestricted background app spying is not used.",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                                Button(
-                                    onClick = {
-                                        context.startActivity(permissionHelper.createUsageAccessSettingsIntent())
-                                    },
-                                    modifier = Modifier.testTag("dashboard_grant_usage_access"),
-                                ) {
-                                    Text("Open Usage Access Settings")
+                                    Text(
+                                        text = if (lastSuspicious != null) {
+                                            "${lastSuspicious.title} • ${formatSecurityTimestamp(lastSuspicious.timestampMillis)}"
+                                        } else {
+                                            "No suspicious events or intruder photos recorded."
+                                        },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
                                 }
                             }
                         }
                     }
-                } else if (overview.topAppUsage.isEmpty()) {
-                    item(key = "usage_empty") {
-                        Card(
-                            shape = MaterialTheme.shapes.medium,
-                            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
-                            border = BorderStroke(1.dp, securityColors.cardBorder),
+
+                    item(key = "app_usage_header") {
+                        FlowRow(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(16.dp),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically,
+                            Text(
+                                text = "Today's App Usage",
+                                style = MaterialTheme.typography.titleLarge,
+                                color = MaterialTheme.colorScheme.onBackground,
+                            )
+                            TextButton(
+                                onClick = onNavigateToReports,
+                                modifier = Modifier.testTag("dashboard_view_usage_reports"),
                             ) {
-                                Text(
-                                    text = "No foreground app usage intervals reported today.",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                OutlinedButton(onClick = viewModel::refreshPermissionsAndUsage) {
-                                    Text("Refresh")
-                                }
+                                Text("Full Usage")
                             }
                         }
                     }
-                } else {
-                    items(
-                        items = overview.topAppUsage,
-                        key = { "usage_${it.packageName}" },
-                    ) { record ->
-                        AppUsageRecordRow(record = record)
+
+                    if (!overview.permissions.hasUsageAccess) {
+                        item(key = "usage_permission_card") {
+                            Card(
+                                shape = MaterialTheme.shapes.medium,
+                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+                                border = BorderStroke(1.dp, securityColors.cardBorder),
+                                modifier = Modifier.testTag("dashboard_usage_permission_card"),
+                            ) {
+                                Column(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(16.dp),
+                                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.QueryStats,
+                                            contentDescription = "Usage Access",
+                                            tint = MaterialTheme.colorScheme.primary,
+                                        )
+                                        Text(
+                                            text = "Usage Access Permission Required",
+                                            style = MaterialTheme.typography.titleSmall,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                        )
+                                    }
+                                    Text(
+                                        text = "Android requires explicit Usage Access permission to summarize app usage intervals via UsageStatsManager. Real-time keylogging or unrestricted background app spying is not used.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                    Button(
+                                        onClick = {
+                                            context.startActivity(permissionHelper.createUsageAccessSettingsIntent())
+                                        },
+                                        modifier = Modifier.testTag("dashboard_grant_usage_access"),
+                                    ) {
+                                        Text("Open Usage Access Settings")
+                                    }
+                                }
+                            }
+                        }
+                    } else if (overview.topAppUsage.isEmpty()) {
+                        item(key = "usage_empty") {
+                            Card(
+                                shape = MaterialTheme.shapes.medium,
+                                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+                                border = BorderStroke(1.dp, securityColors.cardBorder),
+                            ) {
+                                FlowRow(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(16.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                                ) {
+                                    Text(
+                                        text = "No foreground app usage intervals reported today.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.padding(end = 8.dp),
+                                    )
+                                    OutlinedButton(onClick = viewModel::refreshPermissionsAndUsage) {
+                                        Text("Refresh")
+                                    }
+                                }
+                            }
+                        }
+                    } else if (isTwoColContent) {
+                        val usageRows = overview.topAppUsage.chunked(2)
+                        items(
+                            items = usageRows,
+                            key = { pair -> "usage_pair_${pair.joinToString("_") { it.packageName }}" },
+                        ) { pair ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                pair.forEach { record ->
+                                    AppUsageRecordRow(
+                                        record = record,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                }
+                                if (pair.size == 1) {
+                                    Spacer(modifier = Modifier.weight(1f))
+                                }
+                            }
+                        }
+                    } else {
+                        items(
+                            items = overview.topAppUsage,
+                            key = { "usage_${it.packageName}" },
+                        ) { record ->
+                            AppUsageRecordRow(record = record)
+                        }
                     }
-                }
 
-                item(key = "modules_header") {
-                    Text(
-                        text = stringResource(R.string.dashboard_modules_header),
-                        style = MaterialTheme.typography.titleLarge,
-                        color = MaterialTheme.colorScheme.onBackground,
-                        modifier = Modifier.padding(top = 4.dp),
-                    )
-                }
-
-                items(
-                    items = overview.modules,
-                    key = { it.id },
-                ) { module ->
-                    ProtectionModuleCard(module = module)
-                }
-
-                item(key = "recent_header") {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(top = 4.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
+                    item(key = "modules_header") {
                         Text(
-                            text = stringResource(R.string.dashboard_recent_header),
+                            text = stringResource(R.string.dashboard_modules_header),
                             style = MaterialTheme.typography.titleLarge,
                             color = MaterialTheme.colorScheme.onBackground,
+                            modifier = Modifier.padding(top = 4.dp),
                         )
-                        TextButton(
-                            onClick = onNavigateToHistory,
-                            modifier = Modifier.testTag("dashboard_view_all_history"),
-                        ) {
-                            Text(stringResource(R.string.dashboard_view_all))
+                    }
+
+                    if (isTwoColContent) {
+                        val moduleRows = overview.modules.chunked(2)
+                        items(
+                            items = moduleRows,
+                            key = { pair -> "module_pair_${pair.joinToString("_") { it.id }}" },
+                        ) { pair ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                pair.forEach { module ->
+                                    ProtectionModuleCard(
+                                        module = module,
+                                        modifier = Modifier.weight(1f),
+                                    )
+                                }
+                                if (pair.size == 1) {
+                                    Spacer(modifier = Modifier.weight(1f))
+                                }
+                            }
+                        }
+                    } else {
+                        items(
+                            items = overview.modules,
+                            key = { it.id },
+                        ) { module ->
+                            ProtectionModuleCard(module = module)
                         }
                     }
-                }
 
-                if (overview.recentEvents.isEmpty()) {
-                    item(key = "recent_empty") {
-                        EmptySecurityState(
-                            title = "No Activity Logged Yet",
-                            body = "Start device monitoring above to capture real Screen ON, Screen OFF, and Unlock events in Room.",
-                            icon = Icons.Filled.Shield,
-                            badgeLabel = "0 Events",
-                            testTag = "dashboard_recent_empty",
-                        )
+                    item(key = "recent_header") {
+                        FlowRow(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 4.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            Text(
+                                text = stringResource(R.string.dashboard_recent_header),
+                                style = MaterialTheme.typography.titleLarge,
+                                color = MaterialTheme.colorScheme.onBackground,
+                            )
+                            TextButton(
+                                onClick = onNavigateToHistory,
+                                modifier = Modifier.testTag("dashboard_view_all_history"),
+                            ) {
+                                Text(stringResource(R.string.dashboard_view_all))
+                            }
+                        }
                     }
-                } else {
-                    items(
-                        items = overview.recentEvents,
-                        key = { "recent_${it.id}" },
-                    ) { event ->
-                        SecurityEventRow(
-                            event = event,
-                            onAcknowledge = viewModel::acknowledgeEvent,
-                            onClick = onNavigateToHistory,
-                        )
+
+                    if (overview.recentEvents.isEmpty()) {
+                        item(key = "recent_empty") {
+                            EmptySecurityState(
+                                title = "No Activity Logged Yet",
+                                body = "Start device monitoring above to capture real Screen ON, Screen OFF, and Unlock events in Room.",
+                                icon = Icons.Filled.Shield,
+                                badgeLabel = "0 Events",
+                                testTag = "dashboard_recent_empty",
+                            )
+                        }
+                    } else {
+                        items(
+                            items = overview.recentEvents,
+                            key = { "recent_${it.id}" },
+                        ) { event ->
+                            SecurityEventRow(
+                                event = event,
+                                onAcknowledge = viewModel::acknowledgeEvent,
+                                onClick = onNavigateToHistory,
+                            )
+                        }
                     }
                 }
             }

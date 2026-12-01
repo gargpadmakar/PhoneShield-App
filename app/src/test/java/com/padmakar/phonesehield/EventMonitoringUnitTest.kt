@@ -25,6 +25,16 @@ class EventMonitoringUnitTest {
     }
 
     @Test
+    fun `deduplicator suppresses duplicate unlock even when screen events interleave`() {
+        val deduplicator = EventDeduplicator(debounceWindowMillis = 1_200L)
+
+        assertTrue(deduplicator.shouldRecord(EventType.DEVICE_UNLOCK, 1_000L))
+        assertTrue(deduplicator.shouldRecord(EventType.SCREEN_ON, 1_200L))
+        assertFalse(deduplicator.shouldRecord(EventType.DEVICE_UNLOCK, 1_500L))
+        assertTrue(deduplicator.shouldRecord(EventType.DEVICE_UNLOCK, 2_250L))
+    }
+
+    @Test
     fun `deduplicator allows different event types immediately`() {
         val deduplicator = EventDeduplicator(debounceWindowMillis = 800L)
 

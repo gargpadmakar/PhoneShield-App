@@ -29,6 +29,7 @@ sealed interface DashboardUiState {
     data class Ready(
         val overview: DashboardOverview,
         val isServiceRunning: Boolean,
+        val isCameraFgsActive: Boolean,
         val liveMonitoringDurationMillis: Long,
         val monitoringErrorMessage: String? = null,
     ) : DashboardUiState
@@ -54,11 +55,15 @@ class DashboardViewModel @Inject constructor(
     }
 
     val uiState: StateFlow<DashboardUiState> = combine(
-        observeDashboardOverview(permissionsFlow),
+        observeDashboardOverview(
+            permissionsFlow = permissionsFlow,
+            isCameraFgsActiveFlow = monitoringController.isCameraFgsActive,
+        ),
         monitoringController.isServiceRunning,
+        monitoringController.isCameraFgsActive,
         tickerFlow,
         errorMessageFlow,
-    ) { overview, serviceRunning, nowMillis, errorMsg ->
+    ) { overview, serviceRunning, cameraFgsActive, nowMillis, errorMsg ->
         val config = overview.monitoringConfig
         val activeRunning = serviceRunning && config.isMonitoringEnabled
         val liveSessionMillis = if (activeRunning && config.monitoringStartedAtMillis != null) {
@@ -69,6 +74,7 @@ class DashboardViewModel @Inject constructor(
         DashboardUiState.Ready(
             overview = overview,
             isServiceRunning = activeRunning,
+            isCameraFgsActive = activeRunning && cameraFgsActive,
             liveMonitoringDurationMillis = config.totalAccumulatedMonitoringMillis + liveSessionMillis,
             monitoringErrorMessage = errorMsg,
         )
@@ -107,7 +113,16 @@ class DashboardViewModel @Inject constructor(
         if (currentlyRunning) {
             monitoringController.stopMonitoring()
         } else {
-            when (val result = monitoringController.startMonitoring()) {
+            val freshPerms = permissionChecker.getSnapshot()
+            permissionsFlow.value = freshPerms
+            val readyOverview = (uiState.value as? DashboardUiState.Ready)?.overview
+            val requestCameraFgs = readyOverview != null &&
+                readyOverview.preferences.unlockPhotoMonitoringEnabled &&
+                readyOverview.preferences.intruderCaptureConsent &&
+                freshPerms.hasCameraPermission &&
+                freshPerms.hasFrontCamera
+
+            when (val result = monitoringController.startMonitoring(requestCameraFgs = requestCameraFgs)) {
                 MonitoringStartResult.Started -> Unit
                 is MonitoringStartResult.Failed -> {
                     errorMessageFlow.value = result.reason

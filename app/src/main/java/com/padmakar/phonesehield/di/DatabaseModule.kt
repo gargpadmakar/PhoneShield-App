@@ -28,7 +28,10 @@ object DatabaseModule {
         PhoneShieldDatabase::class.java,
         "phoneshield_security.db",
     )
-        .addMigrations(PhoneShieldDatabase.MIGRATION_1_2)
+        .addMigrations(
+            PhoneShieldDatabase.MIGRATION_1_2,
+            PhoneShieldDatabase.MIGRATION_2_3,
+        )
         .build()
 
     @Provides

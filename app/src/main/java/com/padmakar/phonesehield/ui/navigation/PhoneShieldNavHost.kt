@@ -6,13 +6,18 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Fingerprint
 import androidx.compose.material3.Badge
@@ -109,54 +114,64 @@ private fun BiometricLockGateScreen(
             .testTag("biometric_lock_screen"),
         color = MaterialTheme.colorScheme.background,
     ) {
-        Column(
+        Box(
             modifier = Modifier
                 .fillMaxSize()
-                .padding(32.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterVertically),
+                .safeDrawingPadding()
+                .verticalScroll(rememberScrollState())
+                .padding(24.dp),
+            contentAlignment = Alignment.Center,
         ) {
-            Icon(
-                imageVector = Icons.Filled.Fingerprint,
-                contentDescription = "Biometric unlock",
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(64.dp),
-            )
-            Text(
-                text = "PhoneShield Locked",
-                style = MaterialTheme.typography.headlineMedium,
-                color = MaterialTheme.colorScheme.onBackground,
-            )
-            Text(
-                text = "Authenticate with biometrics or your device credential to access security logs and the intruder vault.",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                textAlign = TextAlign.Center,
-            )
-            errorText?.let { err ->
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .widthIn(max = 460.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(16.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Fingerprint,
+                    contentDescription = "Biometric unlock",
+                    tint = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(64.dp),
+                )
                 Text(
-                    text = err,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.error,
+                    text = "PhoneShield Locked",
+                    style = MaterialTheme.typography.headlineMedium,
+                    color = MaterialTheme.colorScheme.onBackground,
                     textAlign = TextAlign.Center,
                 )
-            }
-            Button(
-                onClick = {
-                    if (activity != null) {
-                        errorText = null
-                        BiometricLockHelper.authenticate(
-                            activity = activity,
-                            onSuccess = onUnlocked,
-                            onError = { errorText = it },
-                        )
-                    } else {
-                        errorText = "BiometricPrompt requires a FragmentActivity host."
-                    }
-                },
-                modifier = Modifier.testTag("biometric_unlock_button"),
-            ) {
-                Text("Unlock PhoneShield")
+                Text(
+                    text = "Authenticate with biometrics or your device credential to access security logs and the intruder vault.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                )
+                errorText?.let { err ->
+                    Text(
+                        text = err,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                        textAlign = TextAlign.Center,
+                    )
+                }
+                Button(
+                    onClick = {
+                        if (activity != null) {
+                            errorText = null
+                            BiometricLockHelper.authenticate(
+                                activity = activity,
+                                onSuccess = onUnlocked,
+                                onError = { errorText = it },
+                            )
+                        } else {
+                            errorText = "BiometricPrompt requires a FragmentActivity host."
+                        }
+                    },
+                    modifier = Modifier.testTag("biometric_unlock_button"),
+                ) {
+                    Text("Unlock PhoneShield")
+                }
             }
         }
     }
@@ -263,40 +278,50 @@ fun PhoneShieldScaffold(
                         containerColor = MaterialTheme.colorScheme.surface,
                         modifier = Modifier
                             .fillMaxHeight()
+                            .displayCutoutPadding()
                             .statusBarsPadding()
                             .navigationBarsPadding()
                             .testTag("navigation_rail"),
                     ) {
-                        TopLevelDestination.entries.forEach { destination ->
-                            val selected = activeTopLevel == destination
-                            val badgeCount = when (destination) {
-                                TopLevelDestination.HISTORY -> shellState.summary.suspiciousEventsCount
-                                TopLevelDestination.GALLERY -> shellState.summary.unreviewedPhotoCount
-                                else -> 0
+                        Column(
+                            modifier = Modifier
+                                .fillMaxHeight()
+                                .verticalScroll(rememberScrollState()),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            TopLevelDestination.entries.forEach { destination ->
+                                val selected = activeTopLevel == destination
+                                val badgeCount = when (destination) {
+                                    TopLevelDestination.HISTORY -> shellState.summary.suspiciousEventsCount
+                                    TopLevelDestination.GALLERY -> shellState.summary.unreviewedPhotoCount
+                                    else -> 0
+                                }
+                                NavigationRailItem(
+                                    selected = selected,
+                                    onClick = { navigateToTab(destination.route) },
+                                    icon = {
+                                        DestinationIconWithBadge(
+                                            destination = destination,
+                                            selected = selected,
+                                            badgeCount = badgeCount,
+                                        )
+                                    },
+                                    label = {
+                                        Text(
+                                            text = stringResource(destination.labelRes),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    },
+                                    colors = NavigationRailItemDefaults.colors(
+                                        selectedIconColor = MaterialTheme.colorScheme.primary,
+                                        selectedTextColor = MaterialTheme.colorScheme.primary,
+                                        indicatorColor = MaterialTheme.colorScheme.primaryContainer,
+                                    ),
+                                    modifier = Modifier.testTag(destination.testTag),
+                                )
                             }
-                            NavigationRailItem(
-                                selected = selected,
-                                onClick = { navigateToTab(destination.route) },
-                                icon = {
-                                    DestinationIconWithBadge(
-                                        destination = destination,
-                                        selected = selected,
-                                        badgeCount = badgeCount,
-                                    )
-                                },
-                                label = {
-                                    Text(
-                                        text = stringResource(destination.labelRes),
-                                        maxLines = 1,
-                                    )
-                                },
-                                colors = NavigationRailItemDefaults.colors(
-                                    selectedIconColor = MaterialTheme.colorScheme.primary,
-                                    selectedTextColor = MaterialTheme.colorScheme.primary,
-                                    indicatorColor = MaterialTheme.colorScheme.primaryContainer,
-                                ),
-                                modifier = Modifier.testTag(destination.testTag),
-                            )
                         }
                     }
                 }
@@ -304,7 +329,10 @@ fun PhoneShieldScaffold(
                 Box(
                     modifier = Modifier
                         .weight(1f)
-                        .fillMaxSize(),
+                        .fillMaxSize()
+                        .let { mod ->
+                            if (useNavigationRail) mod.navigationBarsPadding() else mod
+                        },
                     contentAlignment = Alignment.TopCenter,
                 ) {
                     NavHost(
@@ -312,10 +340,7 @@ fun PhoneShieldScaffold(
                         startDestination = PhoneShieldRoute.HomeDashboard,
                         modifier = Modifier
                             .fillMaxSize()
-                            .widthIn(max = 840.dp)
-                            .let { mod ->
-                                if (useNavigationRail) mod.navigationBarsPadding() else mod
-                            },
+                            .widthIn(max = 1120.dp),
                     ) {
                         composable<PhoneShieldRoute.HomeDashboard> {
                             DashboardScreen(

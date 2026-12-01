@@ -4,6 +4,8 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.padmakar.phonesehield.core.security.PermissionStatusChecker
 import com.padmakar.phonesehield.core.storage.IntruderImageStorage
+import com.padmakar.phonesehield.domain.model.CameraMonitoringAvailability
+import com.padmakar.phonesehield.domain.model.CaptureStatus
 import com.padmakar.phonesehield.domain.model.DetectionMethod
 import com.padmakar.phonesehield.domain.model.EventSeverity
 import com.padmakar.phonesehield.domain.model.EventType
@@ -13,6 +15,7 @@ import com.padmakar.phonesehield.domain.model.SecurityEvent
 import com.padmakar.phonesehield.domain.repository.PreferencesRepository
 import com.padmakar.phonesehield.domain.repository.SecurityRepository
 import com.padmakar.phonesehield.domain.usecase.ObserveIntruderGalleryUseCase
+import com.padmakar.phonesehield.service.MonitoringController
 import dagger.hilt.android.lifecycle.HiltViewModel
 import java.io.File
 import javax.inject.Inject
@@ -25,16 +28,45 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 
+enum class GalleryRecordFilter(val label: String) {
+    ALL("All Unlock & Capture"),
+    CAPTURED("Photos Captured"),
+    UNAVAILABLE("Photo Unavailable"),
+}
+
+data class UnlockGalleryItem(
+    val event: SecurityEvent,
+    val linkedPhoto: IntruderPhoto?,
+)
+
 data class IntruderGalleryUiState(
     val photos: List<IntruderPhoto> = emptyList(),
+    val unlockItems: List<UnlockGalleryItem> = emptyList(),
+    val selectedFilter: GalleryRecordFilter = GalleryRecordFilter.ALL,
     val hasExplicitConsent: Boolean = false,
+    val unlockPhotoMonitoringEnabled: Boolean = false,
+    val captureCooldownSeconds: Int = 30,
     val permissions: PermissionReadinessSnapshot = PermissionReadinessSnapshot(),
+    val cameraAvailability: CameraMonitoringAvailability = CameraMonitoringAvailability.OPTED_OUT,
+    val isServiceRunning: Boolean = false,
+    val isCameraFgsActive: Boolean = false,
     val viewingPhoto: IntruderPhoto? = null,
+    val viewingEventDetail: SecurityEvent? = null,
     val showCameraCapture: Boolean = false,
     val statusMessage: String? = null,
     val isLoading: Boolean = true,
 ) {
     val unreviewedCount: Int get() = photos.count { !it.isReviewed }
+    val filteredItems: List<UnlockGalleryItem>
+        get() = when (selectedFilter) {
+            GalleryRecordFilter.ALL -> unlockItems
+            GalleryRecordFilter.CAPTURED -> unlockItems.filter {
+                it.linkedPhoto != null && it.event.captureStatus == CaptureStatus.CAPTURED
+            }
+            GalleryRecordFilter.UNAVAILABLE -> unlockItems.filter {
+                it.linkedPhoto == null || it.event.captureStatus != CaptureStatus.CAPTURED
+            }
+        }
 }
 
 @HiltViewModel
@@ -44,30 +76,93 @@ class IntruderGalleryViewModel @Inject constructor(
     private val preferencesRepository: PreferencesRepository,
     private val permissionChecker: PermissionStatusChecker,
     private val imageStorage: IntruderImageStorage,
+    private val monitoringController: MonitoringController,
 ) : ViewModel() {
 
     private val permissionsFlow = MutableStateFlow(permissionChecker.getSnapshot())
+    private val selectedFilter = MutableStateFlow(GalleryRecordFilter.ALL)
     private val viewingPhotoId = MutableStateFlow<Long?>(null)
+    private val viewingEventId = MutableStateFlow<Long?>(null)
     private val showCameraCapture = MutableStateFlow(false)
     private val statusMessage = MutableStateFlow<String?>(null)
 
-    val uiState: StateFlow<IntruderGalleryUiState> = combine(
-        combine(
-            observeIntruderGallery(),
-            preferencesRepository.observePreferences(),
-            permissionsFlow,
-        ) { photos, prefs, permissions ->
-            Triple(photos, prefs, permissions)
-        },
+    private val coreDataFlow = combine(
+        observeIntruderGallery(),
+        securityRepository.observeUnlockAndCaptureEvents(),
+        preferencesRepository.observePreferences(),
+        permissionsFlow,
+    ) { photos, unlockEvents, prefs, permissions ->
+        CoreGalleryData(photos, unlockEvents, prefs, permissions)
+    }
+
+    private val runtimeFlagsFlow = combine(
+        monitoringController.isServiceRunning,
+        monitoringController.isCameraFgsActive,
+        selectedFilter,
         viewingPhotoId,
+        viewingEventId,
+    ) { running, cameraFgs, filter, photoId, eventId ->
+        RuntimeGalleryFlags(running, cameraFgs, filter, photoId, eventId)
+    }
+
+    val uiState: StateFlow<IntruderGalleryUiState> = combine(
+        coreDataFlow,
+        runtimeFlagsFlow,
         showCameraCapture,
         statusMessage,
-    ) { (photos, prefs, permissions), selectedId, cameraOpen, message ->
+    ) { core, flags, cameraOpen, message ->
+        val photosById = core.photos.associateBy { it.id }
+        val photosByEventId = core.photos.filter { it.eventId != null }.associateBy { it.eventId!! }
+
+        val mappedItems = core.unlockEvents.map { event ->
+            val photo = event.relatedPhotoId?.let { photosById[it] } ?: photosByEventId[event.id]
+            UnlockGalleryItem(event = event, linkedPhoto = photo)
+        }.toMutableList()
+
+        // Include any orphan IntruderPhoto records that may not have a matching event in list
+        val linkedPhotoIds = mappedItems.mapNotNull { it.linkedPhoto?.id }.toSet()
+        core.photos.filterNot { it.id in linkedPhotoIds }.forEach { orphanPhoto ->
+            mappedItems.add(
+                UnlockGalleryItem(
+                    event = SecurityEvent(
+                        id = -(orphanPhoto.id),
+                        title = "Intruder Security Photo",
+                        description = orphanPhoto.triggerReason,
+                        eventType = EventType.INTRUDER_CAPTURE,
+                        detectionMethod = DetectionMethod.DETECTED,
+                        severity = EventSeverity.HIGH,
+                        sourceModule = "CameraXIntruderVault",
+                        timestampMillis = orphanPhoto.timestampMillis,
+                        relatedPhotoId = orphanPhoto.id,
+                        captureStatus = CaptureStatus.CAPTURED,
+                        photoPath = orphanPhoto.filePath,
+                    ),
+                    linkedPhoto = orphanPhoto,
+                )
+            )
+        }
+
+        val sortedItems = mappedItems.sortedByDescending { it.event.timestampMillis }
+        val availability = permissionChecker.evaluateCameraMonitoringAvailability(
+            preferences = core.prefs,
+            isServiceRunning = flags.isServiceRunning,
+            isCameraFgsActive = flags.isCameraFgsActive,
+            snapshot = core.permissions,
+        )
+
         IntruderGalleryUiState(
-            photos = photos,
-            hasExplicitConsent = prefs.intruderCaptureConsent,
-            permissions = permissions,
-            viewingPhoto = photos.firstOrNull { it.id == selectedId },
+            photos = core.photos,
+            unlockItems = sortedItems,
+            selectedFilter = flags.selectedFilter,
+            hasExplicitConsent = core.prefs.intruderCaptureConsent,
+            unlockPhotoMonitoringEnabled = core.prefs.unlockPhotoMonitoringEnabled,
+            captureCooldownSeconds = core.prefs.captureCooldownSeconds,
+            permissions = core.permissions,
+            cameraAvailability = availability,
+            isServiceRunning = flags.isServiceRunning,
+            isCameraFgsActive = flags.isCameraFgsActive,
+            viewingPhoto = core.photos.firstOrNull { it.id == flags.viewingPhotoId },
+            viewingEventDetail = sortedItems.firstOrNull { it.event.id == flags.viewingEventId }?.event,
             showCameraCapture = cameraOpen,
             statusMessage = message,
             isLoading = false,
@@ -82,18 +177,29 @@ class IntruderGalleryViewModel @Inject constructor(
         permissionsFlow.value = permissionChecker.getSnapshot()
     }
 
+    fun selectFilter(filter: GalleryRecordFilter) {
+        selectedFilter.value = filter
+    }
+
     fun setExplicitConsent(granted: Boolean) {
         viewModelScope.launch {
             preferencesRepository.setIntruderCaptureConsent(granted)
             securityRepository.updateIntruderConsent(granted)
+            val snap = permissionChecker.getSnapshot()
+            permissionsFlow.value = snap
+            val enableCameraFgs = granted &&
+                uiState.value.unlockPhotoMonitoringEnabled &&
+                snap.hasCameraPermission &&
+                snap.hasFrontCamera
+            monitoringController.refreshCameraMonitoringMode(enableCameraFgs)
         }
     }
 
     fun openCameraCapture() {
         refreshPermissions()
         val snap = permissionsFlow.value
-        if (!snap.hasCameraHardware) {
-            statusMessage.value = "No camera hardware is available on this device."
+        if (!snap.hasFrontCamera) {
+            statusMessage.value = "Front-facing camera is unavailable on this device (rear fallback disabled)."
             return
         }
         if (!uiState.value.hasExplicitConsent) {
@@ -113,17 +219,19 @@ class IntruderGalleryViewModel @Inject constructor(
 
     fun createCaptureOutputFile(): File = imageStorage.createCaptureFile()
 
-    fun onPhotoCaptured(filePath: String, triggerReason: String = "User-initiated foreground security capture") {
+    fun onPhotoCaptured(filePath: String, triggerReason: String = "User-initiated foreground front-camera capture") {
         viewModelScope.launch {
             val now = System.currentTimeMillis()
             val event = SecurityEvent(
                 title = "Intruder Security Photo Captured",
-                description = "Foreground CameraX image saved to app-private storage with explicit user consent.",
+                description = "Foreground CameraX front-camera image saved to app-private storage with explicit user consent.",
                 eventType = EventType.INTRUDER_CAPTURE,
                 detectionMethod = DetectionMethod.DETECTED,
                 severity = EventSeverity.HIGH,
                 sourceModule = "CameraXIntruderVault",
                 timestampMillis = now,
+                captureStatus = CaptureStatus.CAPTURED,
+                photoPath = filePath,
                 metadataNote = "Storage: app-private filesDir/intruder_vault",
             )
             val photo = IntruderPhoto(
@@ -136,7 +244,7 @@ class IntruderGalleryViewModel @Inject constructor(
             )
             securityRepository.recordIntruderPhotoWithEvent(photo = photo, event = event)
             showCameraCapture.value = false
-            statusMessage.value = "Photo saved securely to app-private vault."
+            statusMessage.value = "Front-camera photo saved securely to app-private vault."
         }
     }
 
@@ -151,6 +259,14 @@ class IntruderGalleryViewModel @Inject constructor(
 
     fun closeFullScreenPhoto() {
         viewingPhotoId.value = null
+    }
+
+    fun openUnavailableEventDetail(eventId: Long) {
+        viewingEventId.value = eventId
+    }
+
+    fun closeUnavailableEventDetail() {
+        viewingEventId.value = null
     }
 
     fun markReviewed(photoId: Long) {
@@ -187,4 +303,19 @@ class IntruderGalleryViewModel @Inject constructor(
     fun dismissStatusMessage() {
         statusMessage.value = null
     }
+
+    private data class CoreGalleryData(
+        val photos: List<IntruderPhoto>,
+        val unlockEvents: List<SecurityEvent>,
+        val prefs: com.padmakar.phonesehield.domain.model.SecurityPreferences,
+        val permissions: PermissionReadinessSnapshot,
+    )
+
+    private data class RuntimeGalleryFlags(
+        val isServiceRunning: Boolean,
+        val isCameraFgsActive: Boolean,
+        val selectedFilter: GalleryRecordFilter,
+        val viewingPhotoId: Long?,
+        val viewingEventId: Long?,
+    )
 }

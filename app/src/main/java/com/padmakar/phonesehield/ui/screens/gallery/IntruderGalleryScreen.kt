@@ -7,29 +7,41 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DeleteSweep
+import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.NoPhotography
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
@@ -50,6 +62,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -59,7 +72,10 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import com.example.R
 import com.padmakar.phonesehield.core.security.PermissionStatusChecker
+import com.padmakar.phonesehield.domain.model.CameraMonitoringAvailability
+import com.padmakar.phonesehield.domain.model.CaptureStatus
 import com.padmakar.phonesehield.domain.model.IntruderPhoto
+import com.padmakar.phonesehield.domain.model.SecurityEvent
 import com.padmakar.phonesehield.ui.components.BadgeTone
 import com.padmakar.phonesehield.ui.components.ConfirmClearDialog
 import com.padmakar.phonesehield.ui.components.EmptySecurityState
@@ -69,6 +85,7 @@ import com.padmakar.phonesehield.ui.components.formatSecurityTimestamp
 import com.padmakar.phonesehield.ui.theme.LocalSecurityColors
 import java.io.File
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun IntruderGalleryScreen(
     modifier: Modifier = Modifier,
@@ -97,7 +114,7 @@ fun IntruderGalleryScreen(
     if (showDeleteAllDialog) {
         ConfirmClearDialog(
             title = "Delete All Intruder Images?",
-            message = "This permanently removes all ${uiState.photos.size} photos from app-private storage and Room.",
+            message = "This permanently removes all ${uiState.photos.size} photos from app-private storage and marks linked events as deleted.",
             onConfirm = {
                 viewModel.deleteAllPhotos()
                 showDeleteAllDialog = false
@@ -125,6 +142,13 @@ fun IntruderGalleryScreen(
         )
     }
 
+    uiState.viewingEventDetail?.let { event ->
+        UnlockUnavailableDetailDialog(
+            event = event,
+            onDismiss = viewModel::closeUnavailableEventDetail,
+        )
+    }
+
     if (uiState.isLoading) {
         Box(
             modifier = modifier.fillMaxSize(),
@@ -135,201 +159,294 @@ fun IntruderGalleryScreen(
         return
     }
 
-    LazyVerticalGrid(
-        columns = GridCells.Adaptive(minSize = 160.dp),
-        modifier = modifier
-            .fillMaxSize()
-            .testTag("intruder_gallery_screen"),
-        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 12.dp),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        item(
-            key = "gallery_controls_card",
-            span = { GridItemSpan(maxLineSpan) },
+    BoxWithConstraints(modifier = modifier.fillMaxSize()) {
+        val horizontalPad = if (maxWidth >= 600.dp) 24.dp else 16.dp
+        val minCardWidth = if (maxWidth >= 600.dp) 220.dp else 156.dp
+        val displayedItems = uiState.filteredItems
+
+        LazyVerticalGrid(
+            columns = GridCells.Adaptive(minSize = minCardWidth),
+            modifier = Modifier
+                .fillMaxSize()
+                .testTag("intruder_gallery_screen"),
+            contentPadding = PaddingValues(horizontal = horizontalPad, vertical = 12.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            Card(
-                shape = MaterialTheme.shapes.large,
-                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
-                border = BorderStroke(1.dp, securityColors.cardBorder),
+            item(
+                key = "gallery_controls_card",
+                span = { GridItemSpan(maxLineSpan) },
             ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                Card(
+                    shape = MaterialTheme.shapes.large,
+                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+                    border = BorderStroke(1.dp, securityColors.cardBorder),
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
-                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Text(
-                                text = "${uiState.photos.size} Vault Photos",
-                                style = MaterialTheme.typography.titleMedium,
-                                color = MaterialTheme.colorScheme.onSurface,
-                            )
-                            Text(
-                                text = "${uiState.unreviewedCount} unreviewed • App-private storage",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = if (uiState.unreviewedCount > 0) {
-                                    securityColors.alertRed
-                                } else {
-                                    MaterialTheme.colorScheme.onSurfaceVariant
-                                },
-                            )
-                        }
-
-                        StatusBadge(
-                            label = when {
-                                !uiState.permissions.hasCameraHardware -> "No Camera"
-                                uiState.permissions.hasCameraPermission -> "Camera Granted"
-                                else -> "Perm Needed"
-                            },
-                            tone = when {
-                                !uiState.permissions.hasCameraHardware -> BadgeTone.DANGER
-                                uiState.permissions.hasCameraPermission -> BadgeTone.SUCCESS
-                                else -> BadgeTone.STANDBY
-                            },
-                            showDot = false,
-                        )
-                    }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(
-                            modifier = Modifier
-                                .weight(1f)
-                                .padding(end = 12.dp),
+                        FlowRow(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            Text(
-                                text = "Explicit Camera Capture Consent",
-                                style = MaterialTheme.typography.titleSmall,
-                                color = MaterialTheme.colorScheme.onSurface,
-                            )
-                            Text(
-                                text = "CameraX only runs in the visible foreground. Android restricts silent background camera capture.",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
-                        Switch(
-                            checked = uiState.hasExplicitConsent,
-                            onCheckedChange = viewModel::setExplicitConsent,
-                            modifier = Modifier.testTag("gallery_consent_switch"),
-                        )
-                    }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        Button(
-                            enabled = uiState.permissions.hasCameraHardware && uiState.hasExplicitConsent,
-                            onClick = {
-                                if (!uiState.permissions.hasCameraPermission) {
-                                    cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
-                                } else {
-                                    viewModel.openCameraCapture()
-                                }
-                            },
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("open_camerax_button"),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.CameraAlt,
-                                contentDescription = "Open CameraX",
-                                modifier = Modifier.padding(end = 6.dp),
-                            )
-                            Text(
-                                if (uiState.permissions.hasCameraPermission) "Capture Photo"
-                                else "Grant Camera"
-                            )
-                        }
-
-                        if (!uiState.permissions.hasCameraPermission) {
-                            OutlinedButton(
-                                onClick = {
-                                    context.startActivity(permissionHelper.createAppDetailsSettingsIntent())
-                                },
-                                modifier = Modifier.testTag("gallery_app_settings_button"),
+                            Column(
+                                verticalArrangement = Arrangement.spacedBy(2.dp),
+                                modifier = Modifier.padding(end = 8.dp),
                             ) {
-                                Text("Settings")
-                            }
-                        } else if (uiState.photos.isNotEmpty()) {
-                            OutlinedButton(
-                                onClick = { showDeleteAllDialog = true },
-                                modifier = Modifier.testTag("delete_all_photos_button"),
-                            ) {
-                                Icon(
-                                    imageVector = Icons.Filled.DeleteSweep,
-                                    contentDescription = "Delete all photos",
-                                    tint = securityColors.alertRed,
-                                    modifier = Modifier.padding(end = 4.dp),
+                                Text(
+                                    text = "${uiState.photos.size} Vault Photos • ${uiState.unlockItems.size} Unlock Logs",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = MaterialTheme.colorScheme.onSurface,
                                 )
-                                Text("Delete All", color = securityColors.alertRed)
+                                Text(
+                                    text = "${uiState.unreviewedCount} unreviewed • App-private storage",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = if (uiState.unreviewedCount > 0) {
+                                        securityColors.alertRed
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                )
+                            }
+
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                StatusBadge(
+                                    label = "Front Cam Only",
+                                    tone = BadgeTone.INFO,
+                                    showDot = false,
+                                    testTag = "gallery_front_camera_badge",
+                                )
+                                StatusBadge(
+                                    label = when {
+                                        !uiState.permissions.hasFrontCamera -> "No Front Cam"
+                                        uiState.permissions.hasCameraPermission -> "Camera Granted"
+                                        else -> "Perm Needed"
+                                    },
+                                    tone = when {
+                                        !uiState.permissions.hasFrontCamera -> BadgeTone.DANGER
+                                        uiState.permissions.hasCameraPermission -> BadgeTone.SUCCESS
+                                        else -> BadgeTone.STANDBY
+                                    },
+                                    showDot = false,
+                                )
                             }
                         }
-                    }
 
-                    uiState.statusMessage?.let { msg ->
+                        Surface(
+                            shape = MaterialTheme.shapes.medium,
+                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                            border = BorderStroke(1.dp, securityColors.cardBorder),
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                FlowRow(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Text(
+                                        text = "Unlock Photo Monitoring",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                    )
+                                    StatusBadge(
+                                        label = uiState.cameraAvailability.label,
+                                        tone = when (uiState.cameraAvailability) {
+                                            CameraMonitoringAvailability.READY_FOREGROUND_SERVICE -> BadgeTone.SUCCESS
+                                            CameraMonitoringAvailability.FRONT_CAMERA_UNAVAILABLE,
+                                            CameraMonitoringAvailability.PERMISSION_REQUIRED -> BadgeTone.DANGER
+                                            else -> BadgeTone.STANDBY
+                                        },
+                                        showDot = false,
+                                        testTag = "gallery_camera_availability_badge",
+                                    )
+                                }
+                                Text(
+                                    text = "${uiState.cameraAvailability.detail} Cooldown: ${uiState.captureCooldownSeconds}s.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Text(
-                                text = msg,
-                                style = MaterialTheme.typography.labelSmall,
-                                color = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.weight(1f),
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .padding(end = 12.dp),
+                            ) {
+                                Text(
+                                    text = "Explicit Camera Capture Consent",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                )
+                                Text(
+                                    text = "Required for manual CameraX capture and unlock photo monitoring. Rear camera fallback is disabled.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            Switch(
+                                checked = uiState.hasExplicitConsent,
+                                onCheckedChange = viewModel::setExplicitConsent,
+                                modifier = Modifier.testTag("gallery_consent_switch"),
                             )
-                            TextButton(onClick = viewModel::dismissStatusMessage) {
-                                Text("OK")
+                        }
+
+                        FlowRow(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Button(
+                                enabled = uiState.permissions.hasFrontCamera && uiState.hasExplicitConsent,
+                                onClick = {
+                                    if (!uiState.permissions.hasCameraPermission) {
+                                        cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+                                    } else {
+                                        viewModel.openCameraCapture()
+                                    }
+                                },
+                                modifier = Modifier.testTag("open_camerax_button"),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.CameraAlt,
+                                    contentDescription = "Open CameraX",
+                                    modifier = Modifier.padding(end = 6.dp),
+                                )
+                                Text(
+                                    if (uiState.permissions.hasCameraPermission) "Capture Front Photo"
+                                    else "Grant Camera"
+                                )
+                            }
+
+                            if (!uiState.permissions.hasCameraPermission) {
+                                OutlinedButton(
+                                    onClick = {
+                                        context.startActivity(permissionHelper.createAppDetailsSettingsIntent())
+                                    },
+                                    modifier = Modifier.testTag("gallery_app_settings_button"),
+                                ) {
+                                    Text("App Settings")
+                                }
+                            }
+
+                            if (uiState.photos.isNotEmpty()) {
+                                OutlinedButton(
+                                    onClick = { showDeleteAllDialog = true },
+                                    modifier = Modifier.testTag("delete_all_photos_button"),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.DeleteSweep,
+                                        contentDescription = "Delete all photos",
+                                        tint = securityColors.alertRed,
+                                        modifier = Modifier.padding(end = 4.dp),
+                                    )
+                                    Text("Delete All Photos", color = securityColors.alertRed)
+                                }
+                            }
+                        }
+
+                        FlowRow(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            GalleryRecordFilter.entries.forEach { filter ->
+                                FilterChip(
+                                    selected = uiState.selectedFilter == filter,
+                                    onClick = { viewModel.selectFilter(filter) },
+                                    label = { Text(filter.label) },
+                                    modifier = Modifier.testTag("gallery_filter_${filter.name.lowercase()}"),
+                                )
+                            }
+                        }
+
+                        uiState.statusMessage?.let { msg ->
+                            FlowRow(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalArrangement = Arrangement.spacedBy(4.dp),
+                            ) {
+                                Text(
+                                    text = msg,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.padding(end = 8.dp),
+                                )
+                                TextButton(onClick = viewModel::dismissStatusMessage) {
+                                    Text("OK")
+                                }
                             }
                         }
                     }
                 }
             }
-        }
 
-        if (uiState.photos.isEmpty()) {
-            item(
-                key = "empty_gallery",
-                span = { GridItemSpan(maxLineSpan) },
-            ) {
-                EmptySecurityState(
-                    title = stringResource(R.string.gallery_empty_title),
-                    body = "No intruder photos are stored. Enable explicit consent above to test foreground CameraX capture into app-private storage.",
-                    icon = Icons.Filled.NoPhotography,
-                    showArtwork = true,
-                    badgeLabel = "0 Vault Photos",
-                    testTag = "gallery_empty_state",
-                )
-            }
-        } else {
-            items(
-                items = uiState.photos,
-                key = { it.id },
-            ) { photo ->
-                IntruderPhotoCard(
-                    photo = photo,
-                    onClick = { viewModel.openFullScreenPhoto(photo.id) },
-                    onDelete = { viewModel.deletePhoto(photo.id) },
-                )
+            if (displayedItems.isEmpty()) {
+                item(
+                    key = "empty_gallery",
+                    span = { GridItemSpan(maxLineSpan) },
+                ) {
+                    EmptySecurityState(
+                        title = stringResource(R.string.gallery_empty_title),
+                        body = stringResource(R.string.gallery_empty_body),
+                        icon = Icons.Filled.NoPhotography,
+                        showArtwork = true,
+                        badgeLabel = "${uiState.photos.size} Vault Photos",
+                        testTag = "gallery_empty_state",
+                    )
+                }
+            } else {
+                items(
+                    items = displayedItems,
+                    key = { "${it.event.id}_${it.linkedPhoto?.id ?: 0L}" },
+                ) { item ->
+                    val linkedPhoto = item.linkedPhoto
+                    val imageFile = linkedPhoto?.let { remember(it.filePath) { File(it.filePath) } }
+                    val hasUsablePhoto = linkedPhoto != null &&
+                        item.event.captureStatus == CaptureStatus.CAPTURED &&
+                        imageFile?.exists() == true
+
+                    if (hasUsablePhoto && linkedPhoto != null) {
+                        IntruderPhotoCard(
+                            photo = linkedPhoto,
+                            event = item.event,
+                            onClick = { viewModel.openFullScreenPhoto(linkedPhoto.id) },
+                            onDelete = { viewModel.deletePhoto(linkedPhoto.id) },
+                        )
+                    } else {
+                        UnlockUnavailableCard(
+                            event = item.event,
+                            onClick = { viewModel.openUnavailableEventDetail(item.event.id) },
+                        )
+                    }
+                }
             }
         }
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun IntruderPhotoCard(
     photo: IntruderPhoto,
+    event: SecurityEvent,
     onClick: () -> Unit,
     onDelete: () -> Unit,
 ) {
@@ -351,7 +468,7 @@ private fun IntruderPhotoCard(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(124.dp)
+                    .aspectRatio(4f / 3f)
                     .clip(RoundedCornerShape(12.dp))
                     .background(MaterialTheme.colorScheme.surfaceContainerHigh),
                 contentAlignment = Alignment.Center,
@@ -373,10 +490,10 @@ private fun IntruderPhotoCard(
                 }
             }
 
-            Row(
+            FlowRow(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
+                verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 StatusBadge(
                     label = if (photo.isReviewed) "Reviewed" else "New",
@@ -399,14 +516,178 @@ private fun IntruderPhotoCard(
                 style = MaterialTheme.typography.titleSmall,
                 color = MaterialTheme.colorScheme.onSurface,
                 maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
             )
             Text(
-                text = formatSecurityTimestamp(photo.timestampMillis),
+                text = "${event.detectionMethod.displayName} • ${formatSecurityTimestamp(photo.timestampMillis)}",
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
         }
     }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun UnlockUnavailableCard(
+    event: SecurityEvent,
+    onClick: () -> Unit,
+) {
+    val securityColors = LocalSecurityColors.current
+    val status = event.captureStatus ?: CaptureStatus.PHOTO_UNAVAILABLE
+    val (tone, accent) = when (status) {
+        CaptureStatus.FAILED -> BadgeTone.DANGER to securityColors.alertRed
+        CaptureStatus.SKIPPED -> BadgeTone.STANDBY to securityColors.standbyAmber
+        CaptureStatus.PHOTO_UNAVAILABLE -> BadgeTone.STANDBY to securityColors.standbyAmber
+        CaptureStatus.CAPTURED -> BadgeTone.STANDBY to securityColors.standbyAmber
+    }
+
+    Card(
+        onClick = onClick,
+        shape = MaterialTheme.shapes.medium,
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+        border = BorderStroke(1.dp, securityColors.cardBorder),
+        modifier = Modifier.testTag("unlock_unavailable_card_${event.id}"),
+    ) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .aspectRatio(4f / 3f)
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(MaterialTheme.colorScheme.surfaceContainerHigh),
+                contentAlignment = Alignment.Center,
+            ) {
+                Column(
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.padding(10.dp),
+                ) {
+                    Icon(
+                        imageVector = if (status == CaptureStatus.FAILED) {
+                            Icons.Filled.ErrorOutline
+                        } else {
+                            Icons.Filled.NoPhotography
+                        },
+                        contentDescription = status.displayName,
+                        tint = accent,
+                        modifier = Modifier.size(30.dp),
+                    )
+                    Text(
+                        text = status.displayName,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                StatusBadge(
+                    label = status.displayName,
+                    tone = tone,
+                    showDot = false,
+                )
+            }
+
+            Text(
+                text = event.title,
+                style = MaterialTheme.typography.titleSmall,
+                color = MaterialTheme.colorScheme.onSurface,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = event.captureFailureReason ?: event.description,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 3,
+                overflow = TextOverflow.Ellipsis,
+            )
+            Text(
+                text = "${event.detectionMethod.displayName} • ${formatSecurityTimestamp(event.timestampMillis)}",
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}
+
+@Composable
+private fun UnlockUnavailableDetailDialog(
+    event: SecurityEvent,
+    onDismiss: () -> Unit,
+) {
+    val securityColors = LocalSecurityColors.current
+    val status = event.captureStatus ?: CaptureStatus.PHOTO_UNAVAILABLE
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    text = event.title,
+                    style = MaterialTheme.typography.headlineSmall,
+                )
+                StatusBadge(
+                    label = status.displayName,
+                    tone = if (status == CaptureStatus.FAILED) BadgeTone.DANGER else BadgeTone.STANDBY,
+                    showDot = false,
+                )
+            }
+        },
+        text = {
+            Column(
+                modifier = Modifier.verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Text(
+                    text = event.description,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                Surface(
+                    shape = MaterialTheme.shapes.small,
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    border = BorderStroke(1.dp, securityColors.cardBorder),
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        Text(
+                            text = "Reason: ${event.captureFailureReason ?: "Capture not permitted in current OS state."}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                        HorizontalDivider(color = securityColors.cardBorder)
+                        Text(
+                            text = "Detection: ${event.detectionMethod.displayName}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Text(
+                            text = "Recorded: ${formatFullSecurityTimestamp(event.timestampMillis)}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Close")
+            }
+        },
+    )
 }
 
 @Composable
@@ -429,94 +710,155 @@ private fun FullScreenPhotoViewer(
                 .testTag("fullscreen_photo_viewer"),
             color = MaterialTheme.colorScheme.background,
         ) {
-            Column(modifier = Modifier.fillMaxSize()) {
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 12.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    StatusBadge(
-                        label = if (photo.isReviewed) "Reviewed" else "Unreviewed",
-                        tone = if (photo.isReviewed) BadgeTone.SUCCESS else BadgeTone.DANGER,
-                    )
-                    Row {
-                        IconButton(
-                            onClick = onDelete,
-                            modifier = Modifier.testTag("viewer_delete_photo"),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.Delete,
-                                contentDescription = "Delete image",
-                                tint = securityColors.alertRed,
-                            )
-                        }
-                        IconButton(
-                            onClick = onDismiss,
-                            modifier = Modifier.testTag("viewer_close_button"),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.Close,
-                                contentDescription = "Close viewer",
-                            )
+            BoxWithConstraints(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .safeDrawingPadding(),
+            ) {
+                val isWideLandscape = maxWidth >= 700.dp && maxWidth > maxHeight
+
+                Column(modifier = Modifier.fillMaxSize()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        StatusBadge(
+                            label = if (photo.isReviewed) "Reviewed" else "Unreviewed",
+                            tone = if (photo.isReviewed) BadgeTone.SUCCESS else BadgeTone.DANGER,
+                        )
+                        Row {
+                            IconButton(
+                                onClick = onDelete,
+                                modifier = Modifier.testTag("viewer_delete_photo"),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Delete,
+                                    contentDescription = "Delete image",
+                                    tint = securityColors.alertRed,
+                                )
+                            }
+                            IconButton(
+                                onClick = onDismiss,
+                                modifier = Modifier.testTag("viewer_close_button"),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Close,
+                                    contentDescription = "Close viewer",
+                                )
+                            }
                         }
                     }
-                }
 
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp)
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(MaterialTheme.colorScheme.surfaceContainer),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    if (imageFile.exists()) {
-                        AsyncImage(
-                            model = imageFile,
-                            contentDescription = photo.triggerReason,
-                            contentScale = ContentScale.Fit,
-                            modifier = Modifier.fillMaxSize(),
-                        )
+                    if (isWideLandscape) {
+                        Row(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(16.dp),
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .fillMaxHeight()
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .background(MaterialTheme.colorScheme.surfaceContainer),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                FullScreenPhotoContent(imageFile = imageFile, description = photo.triggerReason)
+                            }
+                            Column(
+                                modifier = Modifier
+                                    .width(300.dp)
+                                    .fillMaxHeight()
+                                    .verticalScroll(rememberScrollState()),
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                PhotoViewerMetadata(
+                                    photo = photo,
+                                    onMarkReviewed = onMarkReviewed,
+                                )
+                            }
+                        }
                     } else {
-                        Text(
-                            text = "Image file no longer exists in app-private storage.",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    }
-                }
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp)
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(MaterialTheme.colorScheme.surfaceContainer),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            FullScreenPhotoContent(imageFile = imageFile, description = photo.triggerReason)
+                        }
 
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(20.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    Text(
-                        text = photo.triggerReason,
-                        style = MaterialTheme.typography.titleMedium,
-                        color = MaterialTheme.colorScheme.onBackground,
-                    )
-                    Text(
-                        text = "Captured: ${formatFullSecurityTimestamp(photo.timestampMillis)} • Consent verified: ${photo.capturedWithConsent}",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    if (!photo.isReviewed) {
-                        Button(
-                            onClick = onMarkReviewed,
+                        Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .testTag("viewer_mark_reviewed"),
+                                .padding(20.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            Text("Mark as Reviewed")
+                            PhotoViewerMetadata(
+                                photo = photo,
+                                onMarkReviewed = onMarkReviewed,
+                            )
                         }
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun FullScreenPhotoContent(
+    imageFile: File,
+    description: String,
+) {
+    if (imageFile.exists()) {
+        AsyncImage(
+            model = imageFile,
+            contentDescription = description,
+            contentScale = ContentScale.Fit,
+            modifier = Modifier.fillMaxSize(),
+        )
+    } else {
+        Text(
+            text = "Image file no longer exists in app-private storage.",
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(16.dp),
+        )
+    }
+}
+
+@Composable
+private fun PhotoViewerMetadata(
+    photo: IntruderPhoto,
+    onMarkReviewed: () -> Unit,
+) {
+    Text(
+        text = photo.triggerReason,
+        style = MaterialTheme.typography.titleMedium,
+        color = MaterialTheme.colorScheme.onBackground,
+    )
+    Text(
+        text = "Captured: ${formatFullSecurityTimestamp(photo.timestampMillis)} • Consent verified: ${photo.capturedWithConsent}",
+        style = MaterialTheme.typography.labelSmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+    if (!photo.isReviewed) {
+        Button(
+            onClick = onMarkReviewed,
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("viewer_mark_reviewed"),
+        ) {
+            Text("Mark as Reviewed")
         }
     }
 }

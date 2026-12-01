@@ -30,6 +30,12 @@ class PreferencesRepositoryImpl @Inject constructor(
     override suspend fun setIntruderCaptureConsent(granted: Boolean) =
         dataSource.setIntruderCaptureConsent(granted)
 
+    override suspend fun setUnlockPhotoMonitoringEnabled(enabled: Boolean) =
+        dataSource.setUnlockPhotoMonitoringEnabled(enabled)
+
+    override suspend fun setCaptureCooldownSeconds(seconds: Int) =
+        dataSource.setCaptureCooldownSeconds(seconds)
+
     override suspend fun setFailedUnlockThreshold(threshold: Int) =
         dataSource.setFailedUnlockThreshold(threshold)
 
