@@ -84,6 +84,65 @@ fun ActivityHistoryScreen(
     BoxWithConstraints(modifier = modifier.fillMaxSize()) {
         val horizontalPad = if (maxWidth >= 600.dp) 24.dp else 16.dp
         val stackSearchAndSort = maxWidth < 380.dp
+        val scrollFiltersWithList = maxHeight < 520.dp
+
+        val filterChipRows: @Composable (Modifier) -> Unit = { rowMod ->
+            Column(modifier = rowMod) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(vertical = 2.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    DateRangeFilter.entries.forEach { range ->
+                        FilterChip(
+                            selected = uiState.selectedDateRange == range,
+                            onClick = { viewModel.selectDateRange(range) },
+                            label = { Text(range.label) },
+                            modifier = Modifier.testTag("date_chip_${range.name.lowercase()}"),
+                        )
+                    }
+                }
+
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState())
+                        .padding(vertical = 4.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    FilterChip(
+                        selected = uiState.selectedEventType == null,
+                        onClick = { viewModel.selectEventType(null) },
+                        label = { Text("All Types") },
+                        modifier = Modifier.testTag("filter_chip_all"),
+                    )
+
+                    EventType.entries.forEach { eventType ->
+                        val isSuspiciousChip = eventType == EventType.FAILED_AUTH || eventType == EventType.INTRUDER_CAPTURE
+                        FilterChip(
+                            selected = uiState.selectedEventType == eventType,
+                            onClick = {
+                                viewModel.selectEventType(
+                                    if (uiState.selectedEventType == eventType) null else eventType
+                                )
+                            },
+                            label = { Text(eventType.displayName) },
+                            colors = if (isSuspiciousChip) {
+                                FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = securityColors.alertRedContainer,
+                                    selectedLabelColor = securityColors.alertRed,
+                                )
+                            } else {
+                                FilterChipDefaults.filterChipColors()
+                            },
+                            modifier = Modifier.testTag("filter_chip_${eventType.name.lowercase()}"),
+                        )
+                    }
+                }
+            }
+        }
 
         Column(
             modifier = Modifier
@@ -143,58 +202,8 @@ fun ActivityHistoryScreen(
                 }
             }
 
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = horizontalPad, vertical = 2.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                DateRangeFilter.entries.forEach { range ->
-                    FilterChip(
-                        selected = uiState.selectedDateRange == range,
-                        onClick = { viewModel.selectDateRange(range) },
-                        label = { Text(range.label) },
-                        modifier = Modifier.testTag("date_chip_${range.name.lowercase()}"),
-                    )
-                }
-            }
-
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState())
-                    .padding(horizontal = horizontalPad, vertical = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                FilterChip(
-                    selected = uiState.selectedEventType == null,
-                    onClick = { viewModel.selectEventType(null) },
-                    label = { Text("All Types") },
-                    modifier = Modifier.testTag("filter_chip_all"),
-                )
-
-                EventType.entries.forEach { eventType ->
-                    val isSuspiciousChip = eventType == EventType.FAILED_AUTH || eventType == EventType.INTRUDER_CAPTURE
-                    FilterChip(
-                        selected = uiState.selectedEventType == eventType,
-                        onClick = {
-                            viewModel.selectEventType(
-                                if (uiState.selectedEventType == eventType) null else eventType
-                            )
-                        },
-                        label = { Text(eventType.displayName) },
-                        colors = if (isSuspiciousChip) {
-                            FilterChipDefaults.filterChipColors(
-                                selectedContainerColor = securityColors.alertRedContainer,
-                                selectedLabelColor = securityColors.alertRed,
-                            )
-                        } else {
-                            FilterChipDefaults.filterChipColors()
-                        },
-                        modifier = Modifier.testTag("filter_chip_${eventType.name.lowercase()}"),
-                    )
-                }
+            if (!scrollFiltersWithList) {
+                filterChipRows(Modifier.padding(horizontal = horizontalPad))
             }
 
             if (uiState.isLoading) {
@@ -206,10 +215,23 @@ fun ActivityHistoryScreen(
                 }
             } else {
                 LazyColumn(
-                    modifier = Modifier.fillMaxSize(),
-                    contentPadding = PaddingValues(horizontal = horizontalPad, vertical = 12.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth(),
+                    contentPadding = PaddingValues(
+                        start = horizontalPad,
+                        end = horizontalPad,
+                        top = 12.dp,
+                        bottom = 24.dp,
+                    ),
                     verticalArrangement = Arrangement.spacedBy(12.dp),
                 ) {
+                    if (scrollFiltersWithList) {
+                        item(key = "history_filters_inline") {
+                            filterChipRows(Modifier.fillMaxWidth())
+                        }
+                    }
+
                     if (uiState.events.isEmpty()) {
                         item(key = "empty_history") {
                             EmptySecurityState(

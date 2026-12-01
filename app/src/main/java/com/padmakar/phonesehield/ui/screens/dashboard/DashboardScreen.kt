@@ -112,7 +112,12 @@ fun DashboardScreen(
                     modifier = Modifier
                         .fillMaxSize()
                         .testTag("dashboard_screen"),
-                    contentPadding = PaddingValues(horizontal = horizontalPad, vertical = 12.dp),
+                    contentPadding = PaddingValues(
+                        start = horizontalPad,
+                        end = horizontalPad,
+                        top = 12.dp,
+                        bottom = 24.dp,
+                    ),
                     verticalArrangement = Arrangement.spacedBy(16.dp),
                 ) {
                     item(key = "hero_card") {

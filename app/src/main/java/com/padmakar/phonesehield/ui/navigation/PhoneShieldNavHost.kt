@@ -6,16 +6,20 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
-import androidx.compose.foundation.layout.displayCutoutPadding
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -27,6 +31,7 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarDefaults
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.NavigationBarItemDefaults
 import androidx.compose.material3.NavigationRail
@@ -227,6 +232,9 @@ fun PhoneShieldScaffold(
                         NavigationBar(
                             containerColor = MaterialTheme.colorScheme.surface,
                             tonalElevation = 0.dp,
+                            windowInsets = NavigationBarDefaults.windowInsets.union(
+                                WindowInsets.displayCutout.only(WindowInsetsSides.Horizontal)
+                            ),
                             modifier = Modifier.testTag("bottom_navigation_bar"),
                         ) {
                             TopLevelDestination.entries.forEach { destination ->
@@ -276,11 +284,12 @@ fun PhoneShieldScaffold(
                 if (useNavigationRail) {
                     NavigationRail(
                         containerColor = MaterialTheme.colorScheme.surface,
+                        windowInsets = WindowInsets(0, 0, 0, 0),
                         modifier = Modifier
                             .fillMaxHeight()
-                            .displayCutoutPadding()
-                            .statusBarsPadding()
-                            .navigationBarsPadding()
+                            .windowInsetsPadding(
+                                WindowInsets.safeDrawing.only(WindowInsetsSides.Start + WindowInsetsSides.Bottom)
+                            )
                             .testTag("navigation_rail"),
                     ) {
                         Column(
@@ -331,8 +340,17 @@ fun PhoneShieldScaffold(
                         .weight(1f)
                         .fillMaxSize()
                         .let { mod ->
-                            if (useNavigationRail) mod.navigationBarsPadding() else mod
-                        },
+                            if (useNavigationRail) {
+                                mod.windowInsetsPadding(
+                                    WindowInsets.safeDrawing.only(WindowInsetsSides.End + WindowInsetsSides.Bottom)
+                                )
+                            } else {
+                                mod.windowInsetsPadding(
+                                    WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)
+                                )
+                            }
+                        }
+                        .imePadding(),
                     contentAlignment = Alignment.TopCenter,
                 ) {
                     NavHost(

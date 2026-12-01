@@ -10,16 +10,22 @@ import androidx.camera.view.PreviewView
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Close
@@ -44,11 +50,10 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.padmakar.phonesehield.ui.components.BadgeTone
+import com.padmakar.phonesehield.ui.components.EdgeToEdgeFullScreenDialog
 import com.padmakar.phonesehield.ui.components.StatusBadge
 import com.padmakar.phonesehield.ui.theme.LocalSecurityColors
 import java.io.File
@@ -116,9 +121,8 @@ fun CameraXCaptureDialog(
         }
     }
 
-    Dialog(
+    EdgeToEdgeFullScreenDialog(
         onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false),
     ) {
         Surface(
             modifier = Modifier
@@ -126,11 +130,13 @@ fun CameraXCaptureDialog(
                 .testTag("camerax_capture_dialog"),
             color = MaterialTheme.colorScheme.background,
         ) {
-            Box(
+            BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxSize()
-                    .safeDrawingPadding(),
+                    .windowInsetsPadding(WindowInsets.safeDrawing),
             ) {
+                val maxBottomControlsHeight = (maxHeight * 0.42f).coerceAtLeast(130.dp)
+
                 if (hasFrontCamera) {
                     AndroidView(
                         factory = { previewView },
@@ -141,6 +147,7 @@ fun CameraXCaptureDialog(
                         modifier = Modifier
                             .align(Alignment.Center)
                             .widthIn(max = 420.dp)
+                            .verticalScroll(rememberScrollState())
                             .padding(24.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(12.dp),
@@ -192,6 +199,8 @@ fun CameraXCaptureDialog(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .heightIn(max = maxBottomControlsHeight)
+                        .verticalScroll(rememberScrollState())
                         .align(Alignment.BottomCenter)
                         .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.90f))
                         .padding(horizontal = 20.dp, vertical = 16.dp),

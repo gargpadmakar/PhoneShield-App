@@ -701,7 +701,12 @@ fun SettingsScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .testTag("settings_screen"),
-            contentPadding = PaddingValues(horizontal = horizontalPad, vertical = 12.dp),
+            contentPadding = PaddingValues(
+                start = horizontalPad,
+                end = horizontalPad,
+                top = 12.dp,
+                bottom = 24.dp,
+            ),
             verticalArrangement = Arrangement.spacedBy(16.dp),
         ) {
             uiState.feedbackMessage?.let { msg ->

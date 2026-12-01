@@ -13,14 +13,17 @@ import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -64,8 +67,6 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -78,6 +79,7 @@ import com.padmakar.phonesehield.domain.model.IntruderPhoto
 import com.padmakar.phonesehield.domain.model.SecurityEvent
 import com.padmakar.phonesehield.ui.components.BadgeTone
 import com.padmakar.phonesehield.ui.components.ConfirmClearDialog
+import com.padmakar.phonesehield.ui.components.EdgeToEdgeFullScreenDialog
 import com.padmakar.phonesehield.ui.components.EmptySecurityState
 import com.padmakar.phonesehield.ui.components.StatusBadge
 import com.padmakar.phonesehield.ui.components.formatFullSecurityTimestamp
@@ -169,7 +171,12 @@ fun IntruderGalleryScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .testTag("intruder_gallery_screen"),
-            contentPadding = PaddingValues(horizontal = horizontalPad, vertical = 12.dp),
+            contentPadding = PaddingValues(
+                start = horizontalPad,
+                end = horizontalPad,
+                top = 12.dp,
+                bottom = 24.dp,
+            ),
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
@@ -700,9 +707,8 @@ private fun FullScreenPhotoViewer(
     val securityColors = LocalSecurityColors.current
     val imageFile = remember(photo.filePath) { File(photo.filePath) }
 
-    Dialog(
+    EdgeToEdgeFullScreenDialog(
         onDismissRequest = onDismiss,
-        properties = DialogProperties(usePlatformDefaultWidth = false),
     ) {
         Surface(
             modifier = Modifier
@@ -713,9 +719,10 @@ private fun FullScreenPhotoViewer(
             BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxSize()
-                    .safeDrawingPadding(),
+                    .windowInsetsPadding(WindowInsets.safeDrawing),
             ) {
-                val isWideLandscape = maxWidth >= 700.dp && maxWidth > maxHeight
+                val isWideLandscape = maxWidth >= 680.dp && maxWidth > maxHeight
+                val maxMetadataHeight = (maxHeight * 0.44f).coerceAtLeast(150.dp)
 
                 Column(modifier = Modifier.fillMaxSize()) {
                     Row(
@@ -787,6 +794,7 @@ private fun FullScreenPhotoViewer(
                         Box(
                             modifier = Modifier
                                 .weight(1f)
+                                .heightIn(min = 160.dp)
                                 .fillMaxWidth()
                                 .padding(horizontal = 16.dp)
                                 .clip(RoundedCornerShape(16.dp))
@@ -799,8 +807,10 @@ private fun FullScreenPhotoViewer(
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(20.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                                .heightIn(max = maxMetadataHeight)
+                                .verticalScroll(rememberScrollState())
+                                .padding(horizontal = 20.dp, vertical = 16.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             PhotoViewerMetadata(
                                 photo = photo,
