@@ -41,6 +41,7 @@ import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -50,6 +51,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import com.padmakar.phonesehield.ui.components.FullScreenOverlayState
+import com.padmakar.phonesehield.ui.components.LocalFullScreenOverlay
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -206,13 +209,16 @@ fun PhoneShieldScaffold(
         }
     }
 
-    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-        val useNavigationRail = maxWidth >= 600.dp
+    val overlayState = remember { FullScreenOverlayState() }
 
-        Scaffold(
-            modifier = Modifier.fillMaxSize(),
-            containerColor = MaterialTheme.colorScheme.background,
-            contentWindowInsets = WindowInsets(0, 0, 0, 0),
+    CompositionLocalProvider(LocalFullScreenOverlay provides overlayState) {
+        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+            val useNavigationRail = maxWidth >= 600.dp
+
+            Scaffold(
+                modifier = Modifier.fillMaxSize(),
+                containerColor = MaterialTheme.colorScheme.background,
+                contentWindowInsets = WindowInsets(0, 0, 0, 0),
             topBar = {
                 PhoneShieldTopBar(
                     title = if (activeTopLevel == TopLevelDestination.HOME) {
@@ -386,6 +392,13 @@ fun PhoneShieldScaffold(
                             SettingsScreen()
                         }
                     }
+                }
+            }
+        }
+
+            overlayState.content?.let { overlayContent ->
+                Box(modifier = Modifier.fillMaxSize()) {
+                    overlayContent()
                 }
             }
         }

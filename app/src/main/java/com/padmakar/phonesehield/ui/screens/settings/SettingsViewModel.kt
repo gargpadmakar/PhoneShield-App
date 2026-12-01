@@ -21,6 +21,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -83,21 +84,36 @@ class SettingsViewModel @Inject constructor(
     )
 
     fun refreshPermissions() {
-        permissionsFlow.value = permissionChecker.getSnapshot()
+        val snap = permissionChecker.getSnapshot()
+        permissionsFlow.value = snap
+        viewModelScope.launch {
+            if (monitoringController.isServiceRunning.value) {
+                val prefs = preferencesRepository.observePreferences().first()
+                val shouldArmCameraFgs = prefs.unlockPhotoMonitoringEnabled &&
+                    prefs.intruderCaptureConsent &&
+                    snap.hasCameraPermission &&
+                    snap.hasFrontCamera
+                if (shouldArmCameraFgs != monitoringController.isCameraFgsActive.value) {
+                    monitoringController.refreshCameraMonitoringMode(shouldArmCameraFgs)
+                }
+            }
+        }
     }
 
     fun setMonitoringEnabled(enabled: Boolean) {
         if (enabled) {
-            val freshPerms = permissionChecker.getSnapshot()
-            permissionsFlow.value = freshPerms
-            val prefs = uiState.value.preferences
-            val requestCameraFgs = prefs.unlockPhotoMonitoringEnabled &&
-                prefs.intruderCaptureConsent &&
-                freshPerms.hasCameraPermission &&
-                freshPerms.hasFrontCamera
-            when (val res = monitoringController.startMonitoring(requestCameraFgs = requestCameraFgs)) {
-                MonitoringStartResult.Started -> Unit
-                is MonitoringStartResult.Failed -> feedbackFlow.value = res.reason
+            viewModelScope.launch {
+                val freshPerms = permissionChecker.getSnapshot()
+                permissionsFlow.value = freshPerms
+                val prefs = preferencesRepository.observePreferences().first()
+                val requestCameraFgs = prefs.unlockPhotoMonitoringEnabled &&
+                    prefs.intruderCaptureConsent &&
+                    freshPerms.hasCameraPermission &&
+                    freshPerms.hasFrontCamera
+                when (val res = monitoringController.startMonitoring(requestCameraFgs = requestCameraFgs)) {
+                    MonitoringStartResult.Started -> Unit
+                    is MonitoringStartResult.Failed -> feedbackFlow.value = res.reason
+                }
             }
         } else {
             monitoringController.stopMonitoring()

@@ -30,6 +30,7 @@ import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
@@ -78,6 +79,25 @@ class CameraXUnlockPhotoCapturer @Inject constructor(
     private val cameraExecutor = Executors.newSingleThreadExecutor()
 
     override suspend fun captureFrontPhoto(outputFile: File): UnlockCaptureAttemptResult {
+        val firstAttempt = captureSingleAttempt(outputFile)
+        if (firstAttempt is UnlockCaptureAttemptResult.Unavailable &&
+            shouldRetryTransientContention(firstAttempt.reason)
+        ) {
+            delay(450L)
+            return captureSingleAttempt(outputFile)
+        }
+        return firstAttempt
+    }
+
+    private fun shouldRetryTransientContention(reason: String): Boolean {
+        val lower = reason.lowercase()
+        return lower.contains("already in use") ||
+            lower.contains("closed") ||
+            lower.contains("preempted") ||
+            lower.contains("in use")
+    }
+
+    private suspend fun captureSingleAttempt(outputFile: File): UnlockCaptureAttemptResult {
         var cameraProvider: ProcessCameraProvider? = null
         var lifecycleOwner: ServiceCameraLifecycleOwner? = null
 
@@ -109,7 +129,10 @@ class CameraXUnlockPhotoCapturer @Inject constructor(
                 )
             }
 
-            val result = withTimeoutOrNull(5_000L) {
+            // Allow Camera2/CameraX pipeline & 3A exposure convergence to settle before shutter.
+            delay(300L)
+
+            val result = withTimeoutOrNull(8_000L) {
                 takePictureAsync(imageCapture, outputFile)
             }
             result ?: UnlockCaptureAttemptResult.Failed(
@@ -168,11 +191,12 @@ class CameraXUnlockPhotoCapturer @Inject constructor(
     private suspend fun takePictureAsync(
         imageCapture: ImageCapture,
         outputFile: File,
-    ): UnlockCaptureAttemptResult = suspendCancellableCoroutine { continuation ->
-        val options = ImageCapture.OutputFileOptions.Builder(outputFile).build()
-        imageCapture.takePicture(
-            options,
-            cameraExecutor,
+    ): UnlockCaptureAttemptResult = withContext(Dispatchers.Main.immediate) {
+        suspendCancellableCoroutine { continuation ->
+            val options = ImageCapture.OutputFileOptions.Builder(outputFile).build()
+            imageCapture.takePicture(
+                options,
+                cameraExecutor,
             object : ImageCapture.OnImageSavedCallback {
                 override fun onImageSaved(outputFileResults: ImageCapture.OutputFileResults) {
                     if (continuation.isActive) {
@@ -209,6 +233,7 @@ class CameraXUnlockPhotoCapturer @Inject constructor(
                 }
             },
         )
+        }
     }
 
     private fun mapCameraAccessException(exception: CameraAccessException): String =
@@ -297,7 +322,7 @@ class UnlockMonitoringCoordinator @Inject constructor(
             )
         }
 
-        if (environment.isKeyguardLocked()) {
+        if (waitUntilKeyguardSettlesLocked()) {
             return@withLock recordNonCapturedUnlock(
                 timestampMillis = timestampMillis,
                 status = CaptureStatus.PHOTO_UNAVAILABLE,
@@ -396,5 +421,14 @@ class UnlockMonitoringCoordinator @Inject constructor(
         )
         val id = securityRepository.recordSecurityEvent(event)
         return event.copy(id = id)
+    }
+
+    private suspend fun waitUntilKeyguardSettlesLocked(): Boolean {
+        if (!environment.isKeyguardLocked()) return false
+        repeat(3) {
+            delay(150L)
+            if (!environment.isKeyguardLocked()) return false
+        }
+        return environment.isKeyguardLocked()
     }
 }

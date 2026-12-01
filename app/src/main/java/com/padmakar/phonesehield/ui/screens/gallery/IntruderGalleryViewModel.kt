@@ -2,6 +2,7 @@ package com.padmakar.phonesehield.ui.screens.gallery
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.padmakar.phonesehield.core.camera.UnlockMonitoringCoordinator
 import com.padmakar.phonesehield.core.security.PermissionStatusChecker
 import com.padmakar.phonesehield.core.storage.IntruderImageStorage
 import com.padmakar.phonesehield.domain.model.CameraMonitoringAvailability
@@ -16,14 +17,17 @@ import com.padmakar.phonesehield.domain.repository.PreferencesRepository
 import com.padmakar.phonesehield.domain.repository.SecurityRepository
 import com.padmakar.phonesehield.domain.usecase.ObserveIntruderGalleryUseCase
 import com.padmakar.phonesehield.service.MonitoringController
+import com.padmakar.phonesehield.service.MonitoringStartResult
 import dagger.hilt.android.lifecycle.HiltViewModel
 import java.io.File
 import javax.inject.Inject
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -77,6 +81,7 @@ class IntruderGalleryViewModel @Inject constructor(
     private val permissionChecker: PermissionStatusChecker,
     private val imageStorage: IntruderImageStorage,
     private val monitoringController: MonitoringController,
+    private val unlockMonitoringCoordinator: UnlockMonitoringCoordinator,
 ) : ViewModel() {
 
     private val permissionsFlow = MutableStateFlow(permissionChecker.getSnapshot())
@@ -174,7 +179,20 @@ class IntruderGalleryViewModel @Inject constructor(
     )
 
     fun refreshPermissions() {
-        permissionsFlow.value = permissionChecker.getSnapshot()
+        val snap = permissionChecker.getSnapshot()
+        permissionsFlow.value = snap
+        viewModelScope.launch {
+            if (monitoringController.isServiceRunning.value) {
+                val prefs = preferencesRepository.observePreferences().first()
+                val shouldArmCameraFgs = prefs.unlockPhotoMonitoringEnabled &&
+                    prefs.intruderCaptureConsent &&
+                    snap.hasCameraPermission &&
+                    snap.hasFrontCamera
+                if (shouldArmCameraFgs != monitoringController.isCameraFgsActive.value) {
+                    monitoringController.refreshCameraMonitoringMode(shouldArmCameraFgs)
+                }
+            }
+        }
     }
 
     fun selectFilter(filter: GalleryRecordFilter) {
@@ -187,11 +205,60 @@ class IntruderGalleryViewModel @Inject constructor(
             securityRepository.updateIntruderConsent(granted)
             val snap = permissionChecker.getSnapshot()
             permissionsFlow.value = snap
+            val prefs = preferencesRepository.observePreferences().first()
             val enableCameraFgs = granted &&
-                uiState.value.unlockPhotoMonitoringEnabled &&
+                prefs.unlockPhotoMonitoringEnabled &&
                 snap.hasCameraPermission &&
                 snap.hasFrontCamera
             monitoringController.refreshCameraMonitoringMode(enableCameraFgs)
+        }
+    }
+
+    fun setUnlockPhotoMonitoringEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            preferencesRepository.setUnlockPhotoMonitoringEnabled(enabled)
+            val snap = permissionChecker.getSnapshot()
+            permissionsFlow.value = snap
+            if (!enabled) {
+                unlockMonitoringCoordinator.resetCooldown()
+                monitoringController.refreshCameraMonitoringMode(false)
+            } else {
+                val prefs = preferencesRepository.observePreferences().first()
+                val canArmFgs = prefs.intruderCaptureConsent &&
+                    snap.hasCameraPermission &&
+                    snap.hasFrontCamera
+                if (monitoringController.isServiceRunning.value) {
+                    monitoringController.refreshCameraMonitoringMode(canArmFgs)
+                } else if (canArmFgs) {
+                    monitoringController.startMonitoring(requestCameraFgs = true)
+                }
+            }
+        }
+    }
+
+    fun armUnlockGuard() {
+        viewModelScope.launch {
+            val snap = permissionChecker.getSnapshot()
+            permissionsFlow.value = snap
+            val prefs = preferencesRepository.observePreferences().first()
+            val canArmFgs = prefs.unlockPhotoMonitoringEnabled &&
+                prefs.intruderCaptureConsent &&
+                snap.hasCameraPermission &&
+                snap.hasFrontCamera
+            if (!canArmFgs) return@launch
+
+            if (monitoringController.isServiceRunning.value) {
+                monitoringController.stopMonitoring()
+                delay(250L)
+            }
+            when (val res = monitoringController.startMonitoring(requestCameraFgs = true)) {
+                MonitoringStartResult.Started -> {
+                    statusMessage.value = "Unlock Guard armed with front-camera foreground access."
+                }
+                is MonitoringStartResult.Failed -> {
+                    statusMessage.value = res.reason
+                }
+            }
         }
     }
 

@@ -135,122 +135,130 @@ fun CameraXCaptureDialog(
                     .fillMaxSize()
                     .windowInsetsPadding(WindowInsets.safeDrawing),
             ) {
-                val maxBottomControlsHeight = (maxHeight * 0.42f).coerceAtLeast(130.dp)
+                val maxBottomControlsHeight = (maxHeight * 0.36f).coerceAtLeast(120.dp)
 
-                if (hasFrontCamera) {
-                    AndroidView(
-                        factory = { previewView },
-                        modifier = Modifier.fillMaxSize(),
-                    )
-                } else {
+                Column(modifier = Modifier.fillMaxSize()) {
+                    FlowRow(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(MaterialTheme.colorScheme.surface)
+                            .padding(horizontal = 16.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        StatusBadge(
+                            label = "Front Camera Only",
+                            tone = if (hasFrontCamera) BadgeTone.SUCCESS else BadgeTone.DANGER,
+                        )
+                        IconButton(
+                            onClick = onDismiss,
+                            modifier = Modifier.testTag("camerax_close_button"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Close,
+                                contentDescription = "Close camera",
+                            )
+                        }
+                    }
+
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .fillMaxWidth(),
+                    ) {
+                        if (hasFrontCamera) {
+                            AndroidView(
+                                factory = { previewView },
+                                modifier = Modifier.fillMaxSize(),
+                            )
+                        } else {
+                            Column(
+                                modifier = Modifier
+                                    .align(Alignment.Center)
+                                    .widthIn(max = 420.dp)
+                                    .verticalScroll(rememberScrollState())
+                                    .padding(24.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(12.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.NoPhotography,
+                                    contentDescription = "Front camera unavailable",
+                                    tint = securityColors.alertRed,
+                                    modifier = Modifier.size(48.dp),
+                                )
+                                Text(
+                                    text = "Front Camera Unavailable",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = MaterialTheme.colorScheme.onBackground,
+                                )
+                                Text(
+                                    text = "PhoneShield enforces front-camera-only capture and will not fall back to the rear camera.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    textAlign = TextAlign.Center,
+                                )
+                            }
+                        }
+                    }
+
                     Column(
                         modifier = Modifier
-                            .align(Alignment.Center)
-                            .widthIn(max = 420.dp)
+                            .fillMaxWidth()
+                            .heightIn(max = maxBottomControlsHeight)
                             .verticalScroll(rememberScrollState())
-                            .padding(24.dp),
+                            .background(MaterialTheme.colorScheme.surface)
+                            .padding(horizontal = 20.dp, vertical = 14.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
-                        verticalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
-                        Icon(
-                            imageVector = Icons.Filled.NoPhotography,
-                            contentDescription = "Front camera unavailable",
-                            tint = securityColors.alertRed,
-                            modifier = Modifier.size(48.dp),
-                        )
                         Text(
-                            text = "Front Camera Unavailable",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = MaterialTheme.colorScheme.onBackground,
-                        )
-                        Text(
-                            text = "PhoneShield enforces front-camera-only capture and will not fall back to the rear camera.",
+                            text = "Front-camera photos are stored strictly in app-private storage with explicit user consent. Rear camera fallback is disabled.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             textAlign = TextAlign.Center,
+                            modifier = Modifier.widthIn(max = 520.dp),
                         )
-                    }
-                }
 
-                FlowRow(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .align(Alignment.TopCenter)
-                        .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.84f))
-                        .padding(horizontal = 16.dp, vertical = 12.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    StatusBadge(
-                        label = "Front Camera Only",
-                        tone = if (hasFrontCamera) BadgeTone.SUCCESS else BadgeTone.DANGER,
-                    )
-                    IconButton(
-                        onClick = onDismiss,
-                        modifier = Modifier.testTag("camerax_close_button"),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.Close,
-                            contentDescription = "Close camera",
-                        )
-                    }
-                }
+                        Button(
+                            enabled = hasFrontCamera && !isCapturing && imageCapture != null,
+                            onClick = {
+                                val capture = imageCapture ?: return@Button
+                                isCapturing = true
+                                val outputFile = createOutputFile()
+                                val options = ImageCapture.OutputFileOptions.Builder(outputFile).build()
+                                capture.takePicture(
+                                    options,
+                                    ContextCompat.getMainExecutor(context),
+                                    object : ImageCapture.OnImageSavedCallback {
+                                        override fun onImageSaved(outputFileResults: ImageCapture.OutputFileResults) {
+                                            isCapturing = false
+                                            onCaptured(outputFile.absolutePath)
+                                        }
 
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(max = maxBottomControlsHeight)
-                        .verticalScroll(rememberScrollState())
-                        .align(Alignment.BottomCenter)
-                        .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.90f))
-                        .padding(horizontal = 20.dp, vertical = 16.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally,
-                    verticalArrangement = Arrangement.spacedBy(12.dp),
-                ) {
-                    Text(
-                        text = "Front-camera photos are stored strictly in app-private storage with explicit user consent. Rear camera fallback is disabled.",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        textAlign = TextAlign.Center,
-                        modifier = Modifier.widthIn(max = 520.dp),
-                    )
-
-                    Button(
-                        enabled = hasFrontCamera && !isCapturing && imageCapture != null,
-                        onClick = {
-                            val capture = imageCapture ?: return@Button
-                            isCapturing = true
-                            val outputFile = createOutputFile()
-                            val options = ImageCapture.OutputFileOptions.Builder(outputFile).build()
-                            capture.takePicture(
-                                options,
-                                ContextCompat.getMainExecutor(context),
-                                object : ImageCapture.OnImageSavedCallback {
-                                    override fun onImageSaved(outputFileResults: ImageCapture.OutputFileResults) {
-                                        isCapturing = false
-                                        onCaptured(outputFile.absolutePath)
-                                    }
-
-                                    override fun onError(exception: ImageCaptureException) {
-                                        isCapturing = false
-                                        outputFile.delete()
-                                        onError(exception.localizedMessage ?: "CameraX capture failed.")
-                                    }
-                                },
-                            )
-                        },
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .testTag("camerax_shutter_button"),
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.CameraAlt,
-                            contentDescription = "Capture photo",
+                                        override fun onError(exception: ImageCaptureException) {
+                                            isCapturing = false
+                                            outputFile.delete()
+                                            onError(exception.localizedMessage ?: "CameraX capture failed.")
+                                        }
+                                    },
+                                )
+                            },
                             modifier = Modifier
-                                .padding(end = 8.dp)
-                                .size(20.dp),
-                        )
-                        Text(if (isCapturing) "Saving…" else "Capture Front Photo")
+                                .fillMaxWidth()
+                                .widthIn(max = 360.dp)
+                                .clip(CircleShape)
+                                .testTag("camerax_shutter_button"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.CameraAlt,
+                                contentDescription = "Capture photo",
+                                modifier = Modifier
+                                    .padding(end = 8.dp)
+                                    .size(20.dp),
+                            )
+                            Text(if (isCapturing) "Saving…" else "Capture Front Photo")
+                        }
                     }
                 }
             }

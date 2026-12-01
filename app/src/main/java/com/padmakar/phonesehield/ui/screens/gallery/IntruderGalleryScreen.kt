@@ -284,6 +284,19 @@ fun IntruderGalleryScreen(
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                                 )
+                                if (uiState.cameraAvailability == CameraMonitoringAvailability.MONITORING_STOPPED ||
+                                    uiState.cameraAvailability == CameraMonitoringAvailability.FGS_CAMERA_REBIND_REQUIRED
+                                ) {
+                                    OutlinedButton(
+                                        onClick = viewModel::armUnlockGuard,
+                                        modifier = Modifier.testTag("gallery_arm_unlock_guard_button"),
+                                    ) {
+                                        Text(
+                                            if (uiState.isServiceRunning) "Re-arm Front Camera Guard"
+                                            else "Start Unlock Guard"
+                                        )
+                                    }
+                                }
                             }
                         }
 
@@ -312,6 +325,39 @@ fun IntruderGalleryScreen(
                                 checked = uiState.hasExplicitConsent,
                                 onCheckedChange = viewModel::setExplicitConsent,
                                 modifier = Modifier.testTag("gallery_consent_switch"),
+                            )
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .padding(end = 12.dp),
+                            ) {
+                                Text(
+                                    text = "Unlock Photo Monitoring",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                )
+                                Text(
+                                    text = "Capture front-camera photo on ACTION_USER_PRESENT unlock when Android foreground rules permit.",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                            Switch(
+                                checked = uiState.unlockPhotoMonitoringEnabled,
+                                onCheckedChange = { enabled ->
+                                    if (enabled && !uiState.permissions.hasCameraPermission) {
+                                        cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+                                    }
+                                    viewModel.setUnlockPhotoMonitoringEnabled(enabled)
+                                },
+                                modifier = Modifier.testTag("gallery_unlock_monitoring_switch"),
                             )
                         }
 

@@ -4,9 +4,16 @@ import android.graphics.Color as AndroidColor
 import android.os.Build
 import android.view.ViewGroup
 import android.view.WindowManager
+import androidx.activity.compose.BackHandler
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.window.Dialog
@@ -17,15 +24,40 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsControllerCompat
 
 /**
- * Full-screen Compose dialog that properly configures edge-to-edge WindowInsets on its own
- * DialogWindow across Android 8–16 (targetSdk 36), ensuring `WindowInsets.safeDrawing`
- * accurately protects content from overlapping the status bar, system navigation bar, and cutouts.
+ * In-window full-screen overlay state hosted inside MainActivity's edge-to-edge root Box.
+ * Rendering full-screen screens here instead of android.app.Dialog avoids OEM DialogWindow
+ * inset bugs where `WindowInsets.safeDrawing` fails to include bottom 3-button / gesture bars.
  */
+class FullScreenOverlayState {
+    var content by mutableStateOf<(@Composable () -> Unit)?>(null)
+}
+
+val LocalFullScreenOverlay = staticCompositionLocalOf<FullScreenOverlayState?> { null }
+
 @Composable
 fun EdgeToEdgeFullScreenDialog(
     onDismissRequest: () -> Unit,
     content: @Composable () -> Unit,
 ) {
+    val overlayHost = LocalFullScreenOverlay.current
+    if (overlayHost != null) {
+        val latestOnDismiss by rememberUpdatedState(onDismissRequest)
+        val latestContent by rememberUpdatedState(content)
+
+        DisposableEffect(overlayHost) {
+            overlayHost.content = {
+                BackHandler(enabled = true) {
+                    latestOnDismiss()
+                }
+                latestContent()
+            }
+            onDispose {
+                overlayHost.content = null
+            }
+        }
+        return
+    }
+
     val isDarkBackground = MaterialTheme.colorScheme.background.luminance() < 0.5f
 
     Dialog(
@@ -51,7 +83,6 @@ fun EdgeToEdgeFullScreenDialog(
                 window.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                     window.isNavigationBarContrastEnforced = false
-                    window.isStatusBarContrastEnforced = false
                 }
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
                     window.attributes = window.attributes.apply {

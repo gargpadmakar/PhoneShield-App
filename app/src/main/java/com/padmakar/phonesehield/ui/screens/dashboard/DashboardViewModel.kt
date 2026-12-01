@@ -5,6 +5,7 @@ import androidx.lifecycle.viewModelScope
 import com.padmakar.phonesehield.core.security.PermissionStatusChecker
 import com.padmakar.phonesehield.core.usage.UsageStatsReader
 import com.padmakar.phonesehield.domain.model.PermissionReadinessSnapshot
+import com.padmakar.phonesehield.domain.repository.PreferencesRepository
 import com.padmakar.phonesehield.domain.repository.SecurityRepository
 import com.padmakar.phonesehield.domain.usecase.DashboardOverview
 import com.padmakar.phonesehield.domain.usecase.ObserveDashboardOverviewUseCase
@@ -19,6 +20,7 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
@@ -39,6 +41,7 @@ sealed interface DashboardUiState {
 class DashboardViewModel @Inject constructor(
     observeDashboardOverview: ObserveDashboardOverviewUseCase,
     private val securityRepository: SecurityRepository,
+    private val preferencesRepository: PreferencesRepository,
     private val permissionChecker: PermissionStatusChecker,
     private val usageStatsReader: UsageStatsReader,
     private val monitoringController: MonitoringController,
@@ -94,8 +97,18 @@ class DashboardViewModel @Inject constructor(
     fun refreshPermissionsAndUsage() {
         val snapshot: PermissionReadinessSnapshot = permissionChecker.getSnapshot()
         permissionsFlow.value = snapshot
-        if (snapshot.hasUsageAccess) {
-            viewModelScope.launch {
+        viewModelScope.launch {
+            if (monitoringController.isServiceRunning.value) {
+                val prefs = preferencesRepository.observePreferences().first()
+                val shouldArmCameraFgs = prefs.unlockPhotoMonitoringEnabled &&
+                    prefs.intruderCaptureConsent &&
+                    snapshot.hasCameraPermission &&
+                    snapshot.hasFrontCamera
+                if (shouldArmCameraFgs != monitoringController.isCameraFgsActive.value) {
+                    monitoringController.refreshCameraMonitoringMode(shouldArmCameraFgs)
+                }
+            }
+            if (snapshot.hasUsageAccess) {
                 val records = withContext(Dispatchers.IO) {
                     usageStatsReader.readUsageRecords(daysBack = 1)
                 }
@@ -113,19 +126,20 @@ class DashboardViewModel @Inject constructor(
         if (currentlyRunning) {
             monitoringController.stopMonitoring()
         } else {
-            val freshPerms = permissionChecker.getSnapshot()
-            permissionsFlow.value = freshPerms
-            val readyOverview = (uiState.value as? DashboardUiState.Ready)?.overview
-            val requestCameraFgs = readyOverview != null &&
-                readyOverview.preferences.unlockPhotoMonitoringEnabled &&
-                readyOverview.preferences.intruderCaptureConsent &&
-                freshPerms.hasCameraPermission &&
-                freshPerms.hasFrontCamera
+            viewModelScope.launch {
+                val freshPerms = permissionChecker.getSnapshot()
+                permissionsFlow.value = freshPerms
+                val prefs = preferencesRepository.observePreferences().first()
+                val requestCameraFgs = prefs.unlockPhotoMonitoringEnabled &&
+                    prefs.intruderCaptureConsent &&
+                    freshPerms.hasCameraPermission &&
+                    freshPerms.hasFrontCamera
 
-            when (val result = monitoringController.startMonitoring(requestCameraFgs = requestCameraFgs)) {
-                MonitoringStartResult.Started -> Unit
-                is MonitoringStartResult.Failed -> {
-                    errorMessageFlow.value = result.reason
+                when (val result = monitoringController.startMonitoring(requestCameraFgs = requestCameraFgs)) {
+                    MonitoringStartResult.Started -> Unit
+                    is MonitoringStartResult.Failed -> {
+                        errorMessageFlow.value = result.reason
+                    }
                 }
             }
         }

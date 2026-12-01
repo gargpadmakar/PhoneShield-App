@@ -230,4 +230,39 @@ class UnlockMonitoringCoordinatorTest {
         assertEquals(2, env.deletedPaths.size)
         assertEquals(0, securityRepo.observeIntruderPhotos().first().size)
     }
+
+    @Test
+    fun `unlock settles transient keyguard lock and captures front photo smoothly`() = runTest {
+        val securityRepo = FakeSecurityRepository()
+        val prefsRepo = FakePreferencesRepository().apply {
+            setUnlockPhotoMonitoringEnabled(true)
+            setIntruderCaptureConsent(true)
+        }
+        var checks = 0
+        val env = object : UnlockCaptureEnvironment {
+            override fun getPermissionSnapshot() = PermissionReadinessSnapshot(
+                hasCameraPermission = true,
+                hasCameraHardware = true,
+                hasFrontCamera = true,
+                hasNotificationPermission = true,
+            )
+
+            override fun isKeyguardLocked(): Boolean {
+                checks++
+                return checks <= 2
+            }
+
+            override fun createCaptureFile(): File = tempFolder.newFile("settled.jpg")
+            override fun deleteFileIfExists(path: String) {
+                File(path).delete()
+            }
+        }
+        val capturer = FakePhotoCapturer()
+        val coordinator = UnlockMonitoringCoordinator(securityRepo, prefsRepo, env, capturer)
+
+        val event = coordinator.handleDeviceUnlock(timestampMillis = 50_000L, isCameraFgsEligible = true)
+        assertEquals(CaptureStatus.CAPTURED, event.captureStatus)
+        assertEquals(1, capturer.invocations)
+        assertNotNull(event.photoPath)
+    }
 }
