@@ -1,0 +1,180 @@
+package com.padmakar.phonesehield.domain.model
+
+enum class EventType(val displayName: String) {
+    SCREEN_ON("Screen ON"),
+    SCREEN_OFF("Screen OFF"),
+    DEVICE_UNLOCK("Successful Unlock"),
+    FAILED_AUTH("Failed Auth"),
+    INTRUDER_CAPTURE("Intruder Photo"),
+    APP_USAGE("App Usage"),
+    MONITORING_STARTED("Monitoring Started"),
+    MONITORING_STOPPED("Monitoring Stopped"),
+}
+
+enum class DetectionMethod(val displayName: String, val explanation: String) {
+    DETECTED(
+        displayName = "Detected",
+        explanation = "Directly observed via an Android system broadcast, DeviceAdminReceiver callback, or user-triggered action.",
+    ),
+    INFERRED(
+        displayName = "Inferred",
+        explanation = "Derived from UsageStatsManager aggregate intervals or lifecycle transitions rather than a live hook.",
+    ),
+    UNAVAILABLE(
+        displayName = "Unavailable",
+        explanation = "Restricted by Android OS version, OEM policy, missing permission, or background execution limits.",
+    ),
+}
+
+enum class EventSeverity(val displayName: String) {
+    INFO("Info"),
+    LOW("Low"),
+    HIGH("High"),
+    CRITICAL("Critical"),
+}
+
+enum class DateRangeFilter(val label: String) {
+    ALL_TIME("All Time"),
+    TODAY("Today"),
+    LAST_7_DAYS("7 Days"),
+    LAST_30_DAYS("30 Days"),
+}
+
+enum class SortOrder(val label: String) {
+    NEWEST_FIRST("Newest"),
+    OLDEST_FIRST("Oldest"),
+}
+
+enum class ReportPeriod(val label: String, val days: Int) {
+    DAILY("Daily", 1),
+    WEEKLY("Weekly", 7),
+    MONTHLY("Monthly", 30),
+}
+
+data class SecurityEvent(
+    val id: Long = 0L,
+    val title: String,
+    val description: String,
+    val eventType: EventType,
+    val detectionMethod: DetectionMethod = DetectionMethod.DETECTED,
+    val severity: EventSeverity,
+    val sourceModule: String,
+    val timestampMillis: Long,
+    val relatedPhotoId: Long? = null,
+    val metadataNote: String? = null,
+    val isAcknowledged: Boolean = false,
+) {
+    val isSuspicious: Boolean
+        get() = eventType == EventType.FAILED_AUTH ||
+            eventType == EventType.INTRUDER_CAPTURE ||
+            severity == EventSeverity.HIGH ||
+            severity == EventSeverity.CRITICAL
+}
+
+data class IntruderPhoto(
+    val id: Long = 0L,
+    val eventId: Long? = null,
+    val filePath: String,
+    val triggerReason: String,
+    val failedAttemptsCount: Int,
+    val capturedWithConsent: Boolean,
+    val timestampMillis: Long,
+    val isReviewed: Boolean = false,
+)
+
+data class AppUsageRecord(
+    val id: Long = 0L,
+    val packageName: String,
+    val appName: String,
+    val usageDurationMillis: Long,
+    val lastTimeUsedMillis: Long,
+    val bucketDateEpochDay: Long,
+    val syncedAtMillis: Long,
+)
+
+data class MonitoringConfiguration(
+    val isMonitoringEnabled: Boolean = false,
+    val monitoringStartedAtMillis: Long? = null,
+    val totalAccumulatedMonitoringMillis: Long = 0L,
+    val lastStoppedAtMillis: Long? = null,
+    val intruderConsentGranted: Boolean = false,
+    val retentionDays: Int = 30,
+    val updatedAtMillis: Long = 0L,
+)
+
+data class SecurityReportSnapshot(
+    val id: Long = 0L,
+    val title: String,
+    val totalEventsCount: Int,
+    val suspiciousEventsCount: Int,
+    val intruderCapturesCount: Int,
+    val postureLabel: String,
+    val generatedAtMillis: Long,
+)
+
+data class SecuritySummary(
+    val totalEventsCount: Int = 0,
+    val failedAuthCount: Int = 0,
+    val unlockCount: Int = 0,
+    val screenOnCount: Int = 0,
+    val screenOffCount: Int = 0,
+    val suspiciousEventsCount: Int = 0,
+    val intruderPhotoCount: Int = 0,
+    val unreviewedPhotoCount: Int = 0,
+    val totalReportsCount: Int = 0,
+    val lastSuspiciousEvent: SecurityEvent? = null,
+    val lastEventTimestampMillis: Long? = null,
+) {
+    val hasSuspiciousActivity: Boolean
+        get() = suspiciousEventsCount > 0 || unreviewedPhotoCount > 0
+}
+
+data class DailyTrendPoint(
+    val label: String,
+    val epochDay: Long,
+    val failedAuthCount: Int,
+    val unlockCount: Int,
+    val screenEventsCount: Int,
+)
+
+data class PermissionReadinessSnapshot(
+    val hasCameraPermission: Boolean = false,
+    val hasCameraHardware: Boolean = false,
+    val hasFrontCamera: Boolean = false,
+    val hasUsageAccess: Boolean = false,
+    val isDeviceAdminActive: Boolean = false,
+    val hasNotificationPermission: Boolean = true,
+    val isBatteryOptimizationIgnored: Boolean = false,
+    val isBiometricAvailable: Boolean = false,
+)
+
+enum class ModuleReadinessState {
+    ACTIVE,
+    STANDBY,
+    ATTENTION,
+}
+
+data class ProtectionModuleStatus(
+    val id: String,
+    val title: String,
+    val subtitle: String,
+    val statusLabel: String,
+    val readiness: ModuleReadinessState,
+)
+
+enum class ThemeMode(val label: String) {
+    DARK("Dark Navy"),
+    LIGHT("Light"),
+    SYSTEM("System"),
+}
+
+data class SecurityPreferences(
+    val themeMode: ThemeMode = ThemeMode.DARK,
+    val suspiciousAlertsEnabled: Boolean = true,
+    val notificationsEnabled: Boolean = true,
+    val highContrastAlerts: Boolean = true,
+    val biometricLockEnabled: Boolean = false,
+    val intruderCaptureConsent: Boolean = false,
+    val failedUnlockThreshold: Int = 3,
+    val reportRetentionDays: Int = 30,
+)

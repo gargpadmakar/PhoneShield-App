@@ -1,0 +1,64 @@
+<resources>
+    <string name="app_name">PhoneShield</string>
+
+    <!-- Navigation Destinations -->
+    <string name="nav_dashboard">Home</string>
+    <string name="nav_history">Activity</string>
+    <string name="nav_gallery">Intruders</string>
+    <string name="nav_reports">Reports</string>
+    <string name="nav_settings">Settings</string>
+
+    <!-- Top App Bar Subtitles -->
+    <string name="subtitle_dashboard">Security Posture &amp; Foundation</string>
+    <string name="subtitle_history">Device Activity Ledger</string>
+    <string name="subtitle_gallery">Intruder Evidence Vault</string>
+    <string name="subtitle_reports">Integrity &amp; Audit Metrics</string>
+    <string name="subtitle_settings">Preferences &amp; Storage</string>
+
+    <!-- Dashboard -->
+    <string name="dashboard_status_protected">Shield Baseline Ready</string>
+    <string name="dashboard_status_alert">Suspicious Activity Logged</string>
+    <string name="dashboard_status_subtitle_clean">Local security database initialized. No suspicious incidents recorded.</string>
+    <string name="dashboard_phase_notice_title">Foundation Phase Active</string>
+    <string name="dashboard_phase_notice_body">Camera capture and background monitoring services are disabled in this initial phase. All metrics reflect real local Room &amp; DataStore records.</string>
+    <string name="dashboard_metric_total_events">Logged Events</string>
+    <string name="dashboard_metric_suspicious">Suspicious</string>
+    <string name="dashboard_metric_captures">Captures</string>
+    <string name="dashboard_metric_reports">Snapshots</string>
+    <string name="dashboard_modules_header">Protection Modules</string>
+    <string name="dashboard_recent_header">Recent Security Events</string>
+    <string name="dashboard_view_all">View All</string>
+
+    <!-- Activity History -->
+    <string name="history_search_hint">Search event title or source…</string>
+    <string name="history_empty_title">No Activity Recorded</string>
+    <string name="history_empty_body">Your security ledger is clean. Events will appear here once monitoring sensors are enabled in a later phase.</string>
+
+    <!-- Intruder Gallery -->
+    <string name="gallery_empty_title">Intruder Vault Is Empty</string>
+    <string name="gallery_empty_body">No unauthorized access captures are stored on this device. Camera capture is disabled during the foundation phase.</string>
+    <string name="gallery_camera_standby">Camera Capture Standby</string>
+
+    <!-- Reports -->
+    <string name="reports_generate_snapshot">Save Baseline Snapshot</string>
+    <string name="reports_empty_title">No Saved Audit Snapshots</string>
+    <string name="reports_empty_body">Live metrics above reflect your current Room database state. Save a baseline snapshot to archive your current posture.</string>
+
+    <!-- Settings -->
+    <string name="settings_appearance_header">Appearance &amp; Theme</string>
+    <string name="settings_theme_mode">Color Theme</string>
+    <string name="settings_security_header">Monitoring Preferences</string>
+    <string name="settings_alerts_title">Suspicious Activity Alerts</string>
+    <string name="settings_alerts_desc">Notify when failed unlock threshold is exceeded (ready for Phase 2)</string>
+    <string name="settings_high_contrast_title">High-Contrast Red Indicators</string>
+    <string name="settings_high_contrast_desc">Emphasize critical &amp; suspicious badges across cards</string>
+    <string name="settings_threshold_title">Failed Unlock Threshold</string>
+    <string name="settings_retention_title">Report Retention Window</string>
+    <string name="settings_storage_header">Local Database Management</string>
+    <string name="settings_clear_events">Clear Activity History</string>
+    <string name="settings_clear_captures">Clear Intruder Vault</string>
+    <string name="settings_clear_reports">Clear Saved Reports</string>
+    <string name="settings_confirm_title">Confirm Data Removal</string>
+    <string name="settings_cancel">Cancel</string>
+    <string name="settings_confirm">Clear</string>
+</resources>

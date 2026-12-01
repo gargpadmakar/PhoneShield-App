@@ -1,0 +1,426 @@
+package com.padmakar.phonesehield
+
+import com.padmakar.phonesehield.domain.model.AppUsageRecord
+import com.padmakar.phonesehield.domain.model.DateRangeFilter
+import com.padmakar.phonesehield.domain.model.DetectionMethod
+import com.padmakar.phonesehield.domain.model.EventSeverity
+import com.padmakar.phonesehield.domain.model.EventType
+import com.padmakar.phonesehield.domain.model.IntruderPhoto
+import com.padmakar.phonesehield.domain.model.ModuleReadinessState
+import com.padmakar.phonesehield.domain.model.MonitoringConfiguration
+import com.padmakar.phonesehield.domain.model.PermissionReadinessSnapshot
+import com.padmakar.phonesehield.domain.model.ReportPeriod
+import com.padmakar.phonesehield.domain.model.SecurityEvent
+import com.padmakar.phonesehield.domain.model.SecurityPreferences
+import com.padmakar.phonesehield.domain.model.SecurityReportSnapshot
+import com.padmakar.phonesehield.domain.model.SecuritySummary
+import com.padmakar.phonesehield.domain.model.SortOrder
+import com.padmakar.phonesehield.domain.model.ThemeMode
+import com.padmakar.phonesehield.domain.repository.PreferencesRepository
+import com.padmakar.phonesehield.domain.repository.SecurityRepository
+import com.padmakar.phonesehield.domain.usecase.CreateReportSnapshotUseCase
+import com.padmakar.phonesehield.domain.usecase.ObserveActivityHistoryUseCase
+import com.padmakar.phonesehield.domain.usecase.ObserveDashboardOverviewUseCase
+import com.padmakar.phonesehield.domain.usecase.ObserveReportsUseCase
+import java.time.LocalDate
+import java.time.ZoneId
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.test.runTest
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class FakeSecurityRepository : SecurityRepository {
+    val eventsFlow = MutableStateFlow<List<SecurityEvent>>(emptyList())
+    val photosFlow = MutableStateFlow<List<IntruderPhoto>>(emptyList())
+    val usageFlow = MutableStateFlow<List<AppUsageRecord>>(emptyList())
+    val configFlow = MutableStateFlow(MonitoringConfiguration())
+    val reportsFlow = MutableStateFlow<List<SecurityReportSnapshot>>(emptyList())
+    private var nextEventId = 1L
+    private var nextPhotoId = 1L
+    private var nextReportId = 1L
+
+    override fun observeSecuritySummary(): Flow<SecuritySummary> =
+        eventsFlow.map { events ->
+            val photos = photosFlow.value
+            SecuritySummary(
+                totalEventsCount = events.size,
+                failedAuthCount = events.count { it.eventType == EventType.FAILED_AUTH },
+                unlockCount = events.count { it.eventType == EventType.DEVICE_UNLOCK },
+                screenOnCount = events.count { it.eventType == EventType.SCREEN_ON },
+                screenOffCount = events.count { it.eventType == EventType.SCREEN_OFF },
+                suspiciousEventsCount = events.count { it.isSuspicious },
+                intruderPhotoCount = photos.size,
+                unreviewedPhotoCount = photos.count { !it.isReviewed },
+                totalReportsCount = reportsFlow.value.size,
+                lastSuspiciousEvent = events.filter { it.isSuspicious }.maxByOrNull { it.timestampMillis },
+                lastEventTimestampMillis = events.maxOfOrNull { it.timestampMillis },
+            )
+        }
+
+    override fun observeRecentEvents(limit: Int): Flow<List<SecurityEvent>> =
+        eventsFlow.map { it.sortedByDescending { e -> e.timestampMillis }.take(limit) }
+
+    override fun observeFilteredEvents(
+        eventType: EventType?,
+        searchQuery: String,
+        dateRange: DateRangeFilter,
+        sortOrder: SortOrder,
+    ): Flow<List<SecurityEvent>> = eventsFlow.map { list ->
+        val zone = ZoneId.systemDefault()
+        val today = LocalDate.now(zone)
+        val sinceMillis = when (dateRange) {
+            DateRangeFilter.ALL_TIME -> 0L
+            DateRangeFilter.TODAY -> today.atStartOfDay(zone).toInstant().toEpochMilli()
+            DateRangeFilter.LAST_7_DAYS -> today.minusDays(6).atStartOfDay(zone).toInstant().toEpochMilli()
+            DateRangeFilter.LAST_30_DAYS -> today.minusDays(29).atStartOfDay(zone).toInstant().toEpochMilli()
+        }
+        val filtered = list.filter { event ->
+            (eventType == null || event.eventType == eventType) &&
+                event.timestampMillis >= sinceMillis &&
+                (searchQuery.isBlank() ||
+                    event.title.contains(searchQuery, ignoreCase = true) ||
+                    event.description.contains(searchQuery, ignoreCase = true))
+        }
+        if (sortOrder == SortOrder.NEWEST_FIRST) {
+            filtered.sortedByDescending { it.timestampMillis }
+        } else {
+            filtered.sortedBy { it.timestampMillis }
+        }
+    }
+
+    override fun observeEventsSince(sinceMillis: Long): Flow<List<SecurityEvent>> =
+        eventsFlow.map { list -> list.filter { it.timestampMillis >= sinceMillis } }
+
+    override fun observeEventById(eventId: Long): Flow<SecurityEvent?> =
+        eventsFlow.map { list -> list.firstOrNull { it.id == eventId } }
+
+    override fun observeIntruderPhotos(): Flow<List<IntruderPhoto>> = photosFlow
+
+    override fun observePhotoById(photoId: Long): Flow<IntruderPhoto?> =
+        photosFlow.map { list -> list.firstOrNull { it.id == photoId } }
+
+    override fun observeAppUsageRecords(sinceEpochDay: Long): Flow<List<AppUsageRecord>> =
+        usageFlow.map { list -> list.filter { it.bucketDateEpochDay >= sinceEpochDay } }
+
+    override fun observeMonitoringConfiguration(): Flow<MonitoringConfiguration> = configFlow
+
+    override fun observeReports(): Flow<List<SecurityReportSnapshot>> = reportsFlow
+
+    override suspend fun getMonitoringConfiguration(): MonitoringConfiguration = configFlow.value
+
+    override suspend fun recordSecurityEvent(event: SecurityEvent): Long {
+        val id = nextEventId++
+        eventsFlow.value = eventsFlow.value + event.copy(id = id)
+        return id
+    }
+
+    override suspend fun recordIntruderPhotoWithEvent(
+        photo: IntruderPhoto,
+        event: SecurityEvent,
+    ): Pair<Long, Long> {
+        val eventId = nextEventId++
+        val photoId = nextPhotoId++
+        eventsFlow.value = eventsFlow.value + event.copy(id = eventId, relatedPhotoId = photoId)
+        photosFlow.value = photosFlow.value + photo.copy(id = photoId, eventId = eventId)
+        return photoId to eventId
+    }
+
+    override suspend fun syncAppUsageRecords(records: List<AppUsageRecord>, bucketDateEpochDay: Long) {
+        usageFlow.value = usageFlow.value.filterNot { it.bucketDateEpochDay == bucketDateEpochDay } + records
+    }
+
+    override suspend fun updateMonitoringStarted(startedAtMillis: Long) {
+        configFlow.value = configFlow.value.copy(
+            isMonitoringEnabled = true,
+            monitoringStartedAtMillis = startedAtMillis,
+            updatedAtMillis = startedAtMillis,
+        )
+    }
+
+    override suspend fun updateMonitoringStopped(stoppedAtMillis: Long) {
+        val current = configFlow.value
+        val elapsed = current.monitoringStartedAtMillis?.let { (stoppedAtMillis - it).coerceAtLeast(0L) } ?: 0L
+        configFlow.value = current.copy(
+            isMonitoringEnabled = false,
+            monitoringStartedAtMillis = null,
+            totalAccumulatedMonitoringMillis = current.totalAccumulatedMonitoringMillis + elapsed,
+            lastStoppedAtMillis = stoppedAtMillis,
+            updatedAtMillis = stoppedAtMillis,
+        )
+    }
+
+    override suspend fun updateIntruderConsent(granted: Boolean) {
+        configFlow.value = configFlow.value.copy(intruderConsentGranted = granted)
+    }
+
+    override suspend fun updateRetentionDays(days: Int) {
+        configFlow.value = configFlow.value.copy(retentionDays = days)
+    }
+
+    override suspend fun acknowledgeEvent(eventId: Long) {
+        eventsFlow.value = eventsFlow.value.map {
+            if (it.id == eventId) it.copy(isAcknowledged = true) else it
+        }
+    }
+
+    override suspend fun markPhotoReviewed(photoId: Long) {
+        photosFlow.value = photosFlow.value.map {
+            if (it.id == photoId) it.copy(isReviewed = true) else it
+        }
+    }
+
+    override suspend fun deleteIntruderPhoto(photoId: Long): String? {
+        val path = photosFlow.value.firstOrNull { it.id == photoId }?.filePath
+        photosFlow.value = photosFlow.value.filterNot { it.id == photoId }
+        return path
+    }
+
+    override suspend fun deleteAllIntruderPhotos(): List<String> {
+        val paths = photosFlow.value.map { it.filePath }
+        photosFlow.value = emptyList()
+        return paths
+    }
+
+    override suspend fun createReportSnapshot(title: String): Long {
+        val id = nextReportId++
+        val events = eventsFlow.value
+        val suspicious = events.count { it.isSuspicious }
+        val photos = photosFlow.value.size
+        reportsFlow.value = reportsFlow.value + SecurityReportSnapshot(
+            id = id,
+            title = title,
+            totalEventsCount = events.size,
+            suspiciousEventsCount = suspicious,
+            intruderCapturesCount = photos,
+            postureLabel = if (suspicious > 0 || photos > 0) "Attention Required" else "Baseline Clean",
+            generatedAtMillis = System.currentTimeMillis(),
+        )
+        return id
+    }
+
+    override suspend fun enforceRetentionCleanup(cutoffMillis: Long, cutoffEpochDay: Long): List<String> {
+        val expiredPaths = photosFlow.value.filter { it.timestampMillis < cutoffMillis }.map { it.filePath }
+        photosFlow.value = photosFlow.value.filter { it.timestampMillis >= cutoffMillis }
+        eventsFlow.value = eventsFlow.value.filter { it.timestampMillis >= cutoffMillis }
+        usageFlow.value = usageFlow.value.filter { it.bucketDateEpochDay >= cutoffEpochDay }
+        return expiredPaths
+    }
+
+    override suspend fun clearAllEvents() {
+        eventsFlow.value = emptyList()
+    }
+
+    override suspend fun clearAllReports() {
+        reportsFlow.value = emptyList()
+    }
+
+    override suspend fun clearAllAppData(): List<String> {
+        val paths = photosFlow.value.map { it.filePath }
+        eventsFlow.value = emptyList()
+        photosFlow.value = emptyList()
+        usageFlow.value = emptyList()
+        reportsFlow.value = emptyList()
+        configFlow.value = MonitoringConfiguration()
+        return paths
+    }
+}
+
+class FakePreferencesRepository : PreferencesRepository {
+    val prefsFlow = MutableStateFlow(SecurityPreferences())
+
+    override fun observePreferences(): Flow<SecurityPreferences> = prefsFlow
+
+    override suspend fun setThemeMode(themeMode: ThemeMode) {
+        prefsFlow.value = prefsFlow.value.copy(themeMode = themeMode)
+    }
+
+    override suspend fun setSuspiciousAlertsEnabled(enabled: Boolean) {
+        prefsFlow.value = prefsFlow.value.copy(suspiciousAlertsEnabled = enabled)
+    }
+
+    override suspend fun setNotificationsEnabled(enabled: Boolean) {
+        prefsFlow.value = prefsFlow.value.copy(notificationsEnabled = enabled)
+    }
+
+    override suspend fun setHighContrastAlerts(enabled: Boolean) {
+        prefsFlow.value = prefsFlow.value.copy(highContrastAlerts = enabled)
+    }
+
+    override suspend fun setBiometricLockEnabled(enabled: Boolean) {
+        prefsFlow.value = prefsFlow.value.copy(biometricLockEnabled = enabled)
+    }
+
+    override suspend fun setIntruderCaptureConsent(granted: Boolean) {
+        prefsFlow.value = prefsFlow.value.copy(intruderCaptureConsent = granted)
+    }
+
+    override suspend fun setFailedUnlockThreshold(threshold: Int) {
+        prefsFlow.value = prefsFlow.value.copy(failedUnlockThreshold = threshold)
+    }
+
+    override suspend fun setReportRetentionDays(days: Int) {
+        prefsFlow.value = prefsFlow.value.copy(reportRetentionDays = days)
+    }
+
+    override suspend fun resetAllPreferences() {
+        prefsFlow.value = SecurityPreferences()
+    }
+}
+
+class SecurityRepositoryAndUseCasesTest {
+
+    @Test
+    fun `dashboard overview reflects real monitoring and permission readiness`() = runTest {
+        val securityRepo = FakeSecurityRepository()
+        val prefsRepo = FakePreferencesRepository()
+        securityRepo.updateMonitoringStarted(1_000L)
+        prefsRepo.setIntruderCaptureConsent(true)
+
+        val permsFlow = MutableStateFlow(
+            PermissionReadinessSnapshot(
+                hasCameraPermission = true,
+                hasCameraHardware = true,
+                hasFrontCamera = true,
+                hasUsageAccess = false,
+                isDeviceAdminActive = true,
+                hasNotificationPermission = true,
+            )
+        )
+
+        val useCase = ObserveDashboardOverviewUseCase(securityRepo, prefsRepo)
+        val overview = useCase(permsFlow).first()
+
+        val monitorModule = overview.modules.first { it.id == "monitoring_service" }
+        val adminModule = overview.modules.first { it.id == "device_admin" }
+        val cameraModule = overview.modules.first { it.id == "intruder_camera" }
+        val usageModule = overview.modules.first { it.id == "usage_stats" }
+
+        assertEquals(ModuleReadinessState.ACTIVE, monitorModule.readiness)
+        assertEquals(ModuleReadinessState.ACTIVE, adminModule.readiness)
+        assertEquals(ModuleReadinessState.ACTIVE, cameraModule.readiness)
+        assertEquals(ModuleReadinessState.STANDBY, usageModule.readiness)
+    }
+
+    @Test
+    fun `activity history filters by event type, search query, and sort order`() = runTest {
+        val securityRepo = FakeSecurityRepository()
+        val now = System.currentTimeMillis()
+        securityRepo.recordSecurityEvent(
+            SecurityEvent(
+                title = "Screen Turned ON",
+                description = "Broadcast",
+                eventType = EventType.SCREEN_ON,
+                severity = EventSeverity.INFO,
+                sourceModule = "Receiver",
+                timestampMillis = now - 2_000L,
+            )
+        )
+        securityRepo.recordSecurityEvent(
+            SecurityEvent(
+                title = "Failed Authentication Callback",
+                description = "Wrong PIN callback",
+                eventType = EventType.FAILED_AUTH,
+                severity = EventSeverity.HIGH,
+                sourceModule = "DeviceAdminReceiver",
+                timestampMillis = now - 1_000L,
+            )
+        )
+
+        val useCase = ObserveActivityHistoryUseCase(securityRepo)
+        val failedOnly = useCase(eventType = EventType.FAILED_AUTH).first()
+        assertEquals(1, failedOnly.size)
+        assertEquals(EventType.FAILED_AUTH, failedOnly.first().eventType)
+
+        val oldestFirst = useCase(sortOrder = SortOrder.OLDEST_FIRST).first()
+        assertEquals(EventType.SCREEN_ON, oldestFirst.first().eventType)
+    }
+
+    @Test
+    fun `reports use case computes real trends and snapshots`() = runTest {
+        val securityRepo = FakeSecurityRepository()
+        val now = System.currentTimeMillis()
+        securityRepo.recordSecurityEvent(
+            SecurityEvent(
+                title = "Unlock",
+                description = "User present",
+                eventType = EventType.DEVICE_UNLOCK,
+                detectionMethod = DetectionMethod.DETECTED,
+                severity = EventSeverity.INFO,
+                sourceModule = "Receiver",
+                timestampMillis = now,
+            )
+        )
+        securityRepo.recordSecurityEvent(
+            SecurityEvent(
+                title = "Failed Auth",
+                description = "Callback",
+                eventType = EventType.FAILED_AUTH,
+                detectionMethod = DetectionMethod.DETECTED,
+                severity = EventSeverity.HIGH,
+                sourceModule = "DeviceAdminReceiver",
+                timestampMillis = now,
+            )
+        )
+
+        val reportsUseCase = ObserveReportsUseCase(securityRepo)
+        val createSnapshot = CreateReportSnapshotUseCase(securityRepo)
+        createSnapshot("Weekly Audit")
+
+        val report = reportsUseCase(ReportPeriod.WEEKLY).first()
+        assertEquals(7, report.dailyTrends.size)
+        assertEquals(1, report.dailyTrends.last().unlockCount)
+        assertEquals(1, report.dailyTrends.last().failedAuthCount)
+        assertEquals(1, report.snapshots.size)
+        assertEquals("Attention Required", report.snapshots.first().postureLabel)
+    }
+
+    @Test
+    fun `retention cleanup removes expired events and photos while preserving recent ones`() = runTest {
+        val securityRepo = FakeSecurityRepository()
+        val now = System.currentTimeMillis()
+        val oldTimestamp = now - 40L * 24L * 60L * 60L * 1000L
+
+        securityRepo.recordIntruderPhotoWithEvent(
+            photo = IntruderPhoto(
+                filePath = "/private/old.jpg",
+                triggerReason = "Old",
+                failedAttemptsCount = 1,
+                capturedWithConsent = true,
+                timestampMillis = oldTimestamp,
+            ),
+            event = SecurityEvent(
+                title = "Old Photo",
+                description = "Expired",
+                eventType = EventType.INTRUDER_CAPTURE,
+                severity = EventSeverity.HIGH,
+                sourceModule = "CameraX",
+                timestampMillis = oldTimestamp,
+            ),
+        )
+        securityRepo.recordSecurityEvent(
+            SecurityEvent(
+                title = "Recent Unlock",
+                description = "Valid",
+                eventType = EventType.DEVICE_UNLOCK,
+                severity = EventSeverity.INFO,
+                sourceModule = "Receiver",
+                timestampMillis = now,
+            )
+        )
+
+        val cutoffMillis = now - 30L * 24L * 60L * 60L * 1000L
+        val deletedPaths = securityRepo.enforceRetentionCleanup(
+            cutoffMillis = cutoffMillis,
+            cutoffEpochDay = LocalDate.now().minusDays(30).toEpochDay(),
+        )
+
+        assertEquals(listOf("/private/old.jpg"), deletedPaths)
+        assertEquals(0, securityRepo.photosFlow.value.size)
+        assertEquals(1, securityRepo.eventsFlow.value.size)
+        assertTrue(securityRepo.eventsFlow.value.first().title == "Recent Unlock")
+    }
+}

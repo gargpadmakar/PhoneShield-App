@@ -1,0 +1,294 @@
+package com.padmakar.phonesehield.data.repository
+
+import androidx.room.withTransaction
+import com.padmakar.phonesehield.data.local.PhoneShieldDatabase
+import com.padmakar.phonesehield.data.local.dao.AppUsageRecordDao
+import com.padmakar.phonesehield.data.local.dao.IntruderPhotoDao
+import com.padmakar.phonesehield.data.local.dao.MonitoringConfigurationDao
+import com.padmakar.phonesehield.data.local.dao.SecurityEventDao
+import com.padmakar.phonesehield.data.local.dao.SecurityReportDao
+import com.padmakar.phonesehield.data.local.entity.MonitoringConfigurationEntity
+import com.padmakar.phonesehield.data.local.entity.SecurityReportEntity
+import com.padmakar.phonesehield.data.mapper.toDomain
+import com.padmakar.phonesehield.data.mapper.toEntity
+import com.padmakar.phonesehield.domain.model.AppUsageRecord
+import com.padmakar.phonesehield.domain.model.DateRangeFilter
+import com.padmakar.phonesehield.domain.model.EventType
+import com.padmakar.phonesehield.domain.model.IntruderPhoto
+import com.padmakar.phonesehield.domain.model.MonitoringConfiguration
+import com.padmakar.phonesehield.domain.model.SecurityEvent
+import com.padmakar.phonesehield.domain.model.SecurityReportSnapshot
+import com.padmakar.phonesehield.domain.model.SecuritySummary
+import com.padmakar.phonesehield.domain.model.SortOrder
+import com.padmakar.phonesehield.domain.repository.SecurityRepository
+import java.time.LocalDate
+import java.time.ZoneId
+import javax.inject.Inject
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.map
+
+class SecurityRepositoryImpl @Inject constructor(
+    private val database: PhoneShieldDatabase,
+    private val securityEventDao: SecurityEventDao,
+    private val intruderPhotoDao: IntruderPhotoDao,
+    private val appUsageRecordDao: AppUsageRecordDao,
+    private val monitoringConfigurationDao: MonitoringConfigurationDao,
+    private val securityReportDao: SecurityReportDao,
+) : SecurityRepository {
+
+    override fun observeSecuritySummary(): Flow<SecuritySummary> {
+        val countsPartA = combine(
+            securityEventDao.observeTotalEventsCount(),
+            securityEventDao.observeFailedAuthCount(),
+            securityEventDao.observeUnlockCount(),
+            securityEventDao.observeScreenOnCount(),
+            securityEventDao.observeScreenOffCount(),
+        ) { total, failedAuth, unlocks, screenOn, screenOff ->
+            EventCountsPart(total, failedAuth, unlocks, screenOn, screenOff)
+        }
+
+        val countsPartB = combine(
+            securityEventDao.observeSuspiciousEventsCount(),
+            intruderPhotoDao.observeTotalPhotosCount(),
+            intruderPhotoDao.observeUnreviewedPhotosCount(),
+            securityReportDao.observeTotalReportsCount(),
+            securityEventDao.observeLatestSuspiciousEvent(),
+            securityEventDao.observeLatestEventTimestamp(),
+        ) { arr ->
+            @Suppress("UNCHECKED_CAST")
+            val suspicious = arr[0] as Int
+            val totalPhotos = arr[1] as Int
+            val unreviewedPhotos = arr[2] as Int
+            val reports = arr[3] as Int
+            val latestSuspicious = (arr[4] as? com.padmakar.phonesehield.data.local.entity.SecurityEventEntity)?.toDomain()
+            val latestTimestamp = arr[5] as Long?
+            VaultCountsPart(suspicious, totalPhotos, unreviewedPhotos, reports, latestSuspicious, latestTimestamp)
+        }
+
+        return combine(countsPartA, countsPartB) { a, b ->
+            SecuritySummary(
+                totalEventsCount = a.total,
+                failedAuthCount = a.failedAuth,
+                unlockCount = a.unlocks,
+                screenOnCount = a.screenOn,
+                screenOffCount = a.screenOff,
+                suspiciousEventsCount = b.suspicious,
+                intruderPhotoCount = b.totalPhotos,
+                unreviewedPhotoCount = b.unreviewedPhotos,
+                totalReportsCount = b.reports,
+                lastSuspiciousEvent = b.latestSuspicious,
+                lastEventTimestampMillis = b.latestTimestamp,
+            )
+        }
+    }
+
+    override fun observeRecentEvents(limit: Int): Flow<List<SecurityEvent>> =
+        securityEventDao.observeRecentEvents(limit).map { list -> list.map { it.toDomain() } }
+
+    override fun observeFilteredEvents(
+        eventType: EventType?,
+        searchQuery: String,
+        dateRange: DateRangeFilter,
+        sortOrder: SortOrder,
+    ): Flow<List<SecurityEvent>> {
+        val zone = ZoneId.systemDefault()
+        val today = LocalDate.now(zone)
+        val sinceMillis = when (dateRange) {
+            DateRangeFilter.ALL_TIME -> 0L
+            DateRangeFilter.TODAY -> today.atStartOfDay(zone).toInstant().toEpochMilli()
+            DateRangeFilter.LAST_7_DAYS -> today.minusDays(6).atStartOfDay(zone).toInstant().toEpochMilli()
+            DateRangeFilter.LAST_30_DAYS -> today.minusDays(29).atStartOfDay(zone).toInstant().toEpochMilli()
+        }
+        return securityEventDao.observeFilteredEvents(
+            eventType = eventType,
+            query = searchQuery.trim(),
+            sinceMillis = sinceMillis,
+            newestFirst = sortOrder == SortOrder.NEWEST_FIRST,
+        ).map { list -> list.map { it.toDomain() } }
+    }
+
+    override fun observeEventsSince(sinceMillis: Long): Flow<List<SecurityEvent>> =
+        securityEventDao.observeEventsSince(sinceMillis).map { list -> list.map { it.toDomain() } }
+
+    override fun observeEventById(eventId: Long): Flow<SecurityEvent?> =
+        securityEventDao.observeEventById(eventId).map { it?.toDomain() }
+
+    override fun observeIntruderPhotos(): Flow<List<IntruderPhoto>> =
+        intruderPhotoDao.observeAllPhotos().map { list -> list.map { it.toDomain() } }
+
+    override fun observePhotoById(photoId: Long): Flow<IntruderPhoto?> =
+        intruderPhotoDao.observePhotoById(photoId).map { it?.toDomain() }
+
+    override fun observeAppUsageRecords(sinceEpochDay: Long): Flow<List<AppUsageRecord>> =
+        appUsageRecordDao.observeUsageSince(sinceEpochDay).map { list -> list.map { it.toDomain() } }
+
+    override fun observeMonitoringConfiguration(): Flow<MonitoringConfiguration> =
+        monitoringConfigurationDao.observeConfig().map { it?.toDomain() ?: MonitoringConfiguration() }
+
+    override fun observeReports(): Flow<List<SecurityReportSnapshot>> =
+        securityReportDao.observeAllReports().map { list -> list.map { it.toDomain() } }
+
+    override suspend fun getMonitoringConfiguration(): MonitoringConfiguration =
+        monitoringConfigurationDao.getConfig()?.toDomain() ?: MonitoringConfiguration()
+
+    override suspend fun recordSecurityEvent(event: SecurityEvent): Long =
+        securityEventDao.insertEvent(event.toEntity())
+
+    override suspend fun recordIntruderPhotoWithEvent(
+        photo: IntruderPhoto,
+        event: SecurityEvent,
+    ): Pair<Long, Long> = database.withTransaction {
+        val eventId = securityEventDao.insertEvent(event.toEntity())
+        val photoId = intruderPhotoDao.insertPhoto(photo.copy(eventId = eventId).toEntity())
+        securityEventDao.updateRelatedPhotoId(eventId = eventId, photoId = photoId)
+        photoId to eventId
+    }
+
+    override suspend fun syncAppUsageRecords(
+        records: List<AppUsageRecord>,
+        bucketDateEpochDay: Long,
+    ) = database.withTransaction {
+        appUsageRecordDao.deleteBucket(bucketDateEpochDay)
+        if (records.isNotEmpty()) {
+            appUsageRecordDao.upsertRecords(records.map { it.toEntity() })
+        }
+    }
+
+    override suspend fun updateMonitoringStarted(startedAtMillis: Long) = database.withTransaction {
+        val current = monitoringConfigurationDao.getConfig() ?: MonitoringConfigurationEntity()
+        if (!current.isMonitoringEnabled) {
+            monitoringConfigurationDao.upsertConfig(
+                current.copy(
+                    isMonitoringEnabled = true,
+                    monitoringStartedAtMillis = startedAtMillis,
+                    updatedAtMillis = startedAtMillis,
+                )
+            )
+        }
+    }
+
+    override suspend fun updateMonitoringStopped(stoppedAtMillis: Long) = database.withTransaction {
+        val current = monitoringConfigurationDao.getConfig() ?: MonitoringConfigurationEntity()
+        val sessionElapsed = current.monitoringStartedAtMillis
+            ?.takeIf { current.isMonitoringEnabled && stoppedAtMillis > it }
+            ?.let { stoppedAtMillis - it }
+            ?: 0L
+        monitoringConfigurationDao.upsertConfig(
+            current.copy(
+                isMonitoringEnabled = false,
+                monitoringStartedAtMillis = null,
+                totalAccumulatedMonitoringMillis = current.totalAccumulatedMonitoringMillis + sessionElapsed,
+                lastStoppedAtMillis = stoppedAtMillis,
+                updatedAtMillis = stoppedAtMillis,
+            )
+        )
+    }
+
+    override suspend fun updateIntruderConsent(granted: Boolean) = database.withTransaction {
+        val current = monitoringConfigurationDao.getConfig() ?: MonitoringConfigurationEntity()
+        monitoringConfigurationDao.upsertConfig(
+            current.copy(
+                intruderConsentGranted = granted,
+                updatedAtMillis = System.currentTimeMillis(),
+            )
+        )
+    }
+
+    override suspend fun updateRetentionDays(days: Int) = database.withTransaction {
+        val current = monitoringConfigurationDao.getConfig() ?: MonitoringConfigurationEntity()
+        monitoringConfigurationDao.upsertConfig(
+            current.copy(
+                retentionDays = days.coerceIn(7, 365),
+                updatedAtMillis = System.currentTimeMillis(),
+            )
+        )
+    }
+
+    override suspend fun acknowledgeEvent(eventId: Long) {
+        securityEventDao.acknowledgeEvent(eventId)
+    }
+
+    override suspend fun markPhotoReviewed(photoId: Long) {
+        intruderPhotoDao.markPhotoReviewed(photoId)
+    }
+
+    override suspend fun deleteIntruderPhoto(photoId: Long): String? = database.withTransaction {
+        val path = intruderPhotoDao.getFilePathById(photoId)
+        intruderPhotoDao.deletePhotoById(photoId)
+        path
+    }
+
+    override suspend fun deleteAllIntruderPhotos(): List<String> = database.withTransaction {
+        val paths = intruderPhotoDao.getAllFilePaths()
+        intruderPhotoDao.clearAllPhotos()
+        paths
+    }
+
+    override suspend fun createReportSnapshot(title: String): Long = database.withTransaction {
+        val totalEvents = securityEventDao.getTotalEventsCount()
+        val suspiciousEvents = securityEventDao.getSuspiciousEventsCount()
+        val totalPhotos = intruderPhotoDao.getTotalPhotosCount()
+        val postureLabel = when {
+            suspiciousEvents > 0 || totalPhotos > 0 -> "Attention Required"
+            totalEvents > 0 -> "Active Ledger"
+            else -> "Baseline Clean"
+        }
+        securityReportDao.insertReport(
+            SecurityReportEntity(
+                title = title,
+                totalEventsCount = totalEvents,
+                suspiciousEventsCount = suspiciousEvents,
+                intruderCapturesCount = totalPhotos,
+                postureLabel = postureLabel,
+                generatedAtMillis = System.currentTimeMillis(),
+            )
+        )
+    }
+
+    override suspend fun enforceRetentionCleanup(
+        cutoffMillis: Long,
+        cutoffEpochDay: Long,
+    ): List<String> = database.withTransaction {
+        val expiredPaths = intruderPhotoDao.getFilePathsOlderThan(cutoffMillis)
+        intruderPhotoDao.deletePhotosOlderThan(cutoffMillis)
+        securityEventDao.deleteEventsOlderThan(cutoffMillis)
+        appUsageRecordDao.deleteRecordsOlderThan(cutoffEpochDay)
+        expiredPaths
+    }
+
+    override suspend fun clearAllEvents() {
+        securityEventDao.clearAllEvents()
+    }
+
+    override suspend fun clearAllReports() {
+        securityReportDao.clearAllReports()
+    }
+
+    override suspend fun clearAllAppData(): List<String> = database.withTransaction {
+        val paths = intruderPhotoDao.getAllFilePaths()
+        intruderPhotoDao.clearAllPhotos()
+        securityEventDao.clearAllEvents()
+        appUsageRecordDao.clearAllUsageRecords()
+        securityReportDao.clearAllReports()
+        monitoringConfigurationDao.clearConfig()
+        paths
+    }
+
+    private data class EventCountsPart(
+        val total: Int,
+        val failedAuth: Int,
+        val unlocks: Int,
+        val screenOn: Int,
+        val screenOff: Int,
+    )
+
+    private data class VaultCountsPart(
+        val suspicious: Int,
+        val totalPhotos: Int,
+        val unreviewedPhotos: Int,
+        val reports: Int,
+        val latestSuspicious: SecurityEvent?,
+        val latestTimestamp: Long?,
+    )
+}

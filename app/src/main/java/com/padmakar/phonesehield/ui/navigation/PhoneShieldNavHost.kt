@@ -1,0 +1,389 @@
+package com.padmakar.phonesehield.ui.navigation
+
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Fingerprint
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
+import androidx.compose.material3.Button
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationBarItemDefaults
+import androidx.compose.material3.NavigationRail
+import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.NavigationRailItemDefaults
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.fragment.app.FragmentActivity
+import androidx.hilt.navigation.compose.hiltViewModel
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.navigation.NavDestination.Companion.hasRoute
+import androidx.navigation.NavGraph.Companion.findStartDestination
+import androidx.navigation.NavHostController
+import androidx.navigation.compose.NavHost
+import androidx.navigation.compose.composable
+import androidx.navigation.compose.currentBackStackEntryAsState
+import androidx.navigation.compose.rememberNavController
+import com.example.R
+import com.padmakar.phonesehield.core.security.BiometricLockHelper
+import com.padmakar.phonesehield.ui.components.PhoneShieldTopBar
+import com.padmakar.phonesehield.ui.screens.dashboard.DashboardScreen
+import com.padmakar.phonesehield.ui.screens.gallery.IntruderGalleryScreen
+import com.padmakar.phonesehield.ui.screens.history.ActivityHistoryScreen
+import com.padmakar.phonesehield.ui.screens.reports.ReportsScreen
+import com.padmakar.phonesehield.ui.screens.settings.SettingsScreen
+import com.padmakar.phonesehield.ui.theme.LocalSecurityColors
+import com.padmakar.phonesehield.ui.theme.PhoneShieldTheme
+
+@Composable
+fun PhoneShieldAppRoot(
+    mainViewModel: MainViewModel = hiltViewModel(),
+) {
+    val shellState by mainViewModel.shellState.collectAsStateWithLifecycle()
+
+    PhoneShieldTheme(
+        themeMode = shellState.preferences.themeMode,
+        highContrastAlerts = shellState.preferences.highContrastAlerts,
+    ) {
+        if (!shellState.isBiometricUnlocked && shellState.preferences.biometricLockEnabled) {
+            BiometricLockGateScreen(
+                onUnlocked = mainViewModel::onBiometricAuthenticated,
+            )
+        } else {
+            PhoneShieldScaffold(shellState = shellState)
+        }
+    }
+}
+
+@Composable
+private fun BiometricLockGateScreen(
+    onUnlocked: () -> Unit,
+) {
+    val context = LocalContext.current
+    val activity = context as? FragmentActivity
+    var errorText by remember { mutableStateOf<String?>(null) }
+
+    LaunchedEffect(activity) {
+        if (activity != null) {
+            BiometricLockHelper.authenticate(
+                activity = activity,
+                onSuccess = onUnlocked,
+                onError = { errorText = it },
+            )
+        }
+    }
+
+    Surface(
+        modifier = Modifier
+            .fillMaxSize()
+            .testTag("biometric_lock_screen"),
+        color = MaterialTheme.colorScheme.background,
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(32.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(16.dp, Alignment.CenterVertically),
+        ) {
+            Icon(
+                imageVector = Icons.Filled.Fingerprint,
+                contentDescription = "Biometric unlock",
+                tint = MaterialTheme.colorScheme.primary,
+                modifier = Modifier.size(64.dp),
+            )
+            Text(
+                text = "PhoneShield Locked",
+                style = MaterialTheme.typography.headlineMedium,
+                color = MaterialTheme.colorScheme.onBackground,
+            )
+            Text(
+                text = "Authenticate with biometrics or your device credential to access security logs and the intruder vault.",
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+            )
+            errorText?.let { err ->
+                Text(
+                    text = err,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                    textAlign = TextAlign.Center,
+                )
+            }
+            Button(
+                onClick = {
+                    if (activity != null) {
+                        errorText = null
+                        BiometricLockHelper.authenticate(
+                            activity = activity,
+                            onSuccess = onUnlocked,
+                            onError = { errorText = it },
+                        )
+                    } else {
+                        errorText = "BiometricPrompt requires a FragmentActivity host."
+                    }
+                },
+                modifier = Modifier.testTag("biometric_unlock_button"),
+            ) {
+                Text("Unlock PhoneShield")
+            }
+        }
+    }
+}
+
+@Composable
+fun PhoneShieldScaffold(
+    shellState: AppShellState,
+    navController: NavHostController = rememberNavController(),
+) {
+    val backStackEntry by navController.currentBackStackEntryAsState()
+    val currentDestination = backStackEntry?.destination
+    val activeTopLevel = TopLevelDestination.entries.firstOrNull { dest ->
+        currentDestination?.hasRoute(dest.route::class) == true
+    } ?: TopLevelDestination.HOME
+
+    val securityColors = LocalSecurityColors.current
+    val hasAlert = shellState.summary.hasSuspiciousActivity
+
+    val navigateToTab: (PhoneShieldRoute) -> Unit = { route ->
+        navController.navigate(route) {
+            popUpTo(navController.graph.findStartDestination().id) {
+                saveState = true
+            }
+            launchSingleTop = true
+            restoreState = true
+        }
+    }
+
+    BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+        val useNavigationRail = maxWidth >= 600.dp
+
+        Scaffold(
+            modifier = Modifier.fillMaxSize(),
+            containerColor = MaterialTheme.colorScheme.background,
+            contentWindowInsets = WindowInsets(0, 0, 0, 0),
+            topBar = {
+                PhoneShieldTopBar(
+                    title = if (activeTopLevel == TopLevelDestination.HOME) {
+                        stringResource(R.string.app_name)
+                    } else {
+                        stringResource(activeTopLevel.labelRes)
+                    },
+                    subtitle = stringResource(activeTopLevel.subtitleRes),
+                    hasAlert = hasAlert,
+                )
+            },
+            bottomBar = {
+                if (!useNavigationRail) {
+                    ColumnWrapperForBottomBar(
+                        borderColor = securityColors.cardBorder,
+                    ) {
+                        NavigationBar(
+                            containerColor = MaterialTheme.colorScheme.surface,
+                            tonalElevation = 0.dp,
+                            modifier = Modifier.testTag("bottom_navigation_bar"),
+                        ) {
+                            TopLevelDestination.entries.forEach { destination ->
+                                val selected = activeTopLevel == destination
+                                val badgeCount = when (destination) {
+                                    TopLevelDestination.HISTORY -> shellState.summary.suspiciousEventsCount
+                                    TopLevelDestination.GALLERY -> shellState.summary.unreviewedPhotoCount
+                                    else -> 0
+                                }
+                                NavigationBarItem(
+                                    selected = selected,
+                                    onClick = { navigateToTab(destination.route) },
+                                    icon = {
+                                        DestinationIconWithBadge(
+                                            destination = destination,
+                                            selected = selected,
+                                            badgeCount = badgeCount,
+                                        )
+                                    },
+                                    label = {
+                                        Text(
+                                            text = stringResource(destination.labelRes),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                        )
+                                    },
+                                    colors = NavigationBarItemDefaults.colors(
+                                        selectedIconColor = MaterialTheme.colorScheme.primary,
+                                        selectedTextColor = MaterialTheme.colorScheme.primary,
+                                        indicatorColor = MaterialTheme.colorScheme.primaryContainer,
+                                        unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    ),
+                                    modifier = Modifier.testTag(destination.testTag),
+                                )
+                            }
+                        }
+                    }
+                }
+            },
+        ) { innerPadding ->
+            Row(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding),
+            ) {
+                if (useNavigationRail) {
+                    NavigationRail(
+                        containerColor = MaterialTheme.colorScheme.surface,
+                        modifier = Modifier
+                            .fillMaxHeight()
+                            .statusBarsPadding()
+                            .navigationBarsPadding()
+                            .testTag("navigation_rail"),
+                    ) {
+                        TopLevelDestination.entries.forEach { destination ->
+                            val selected = activeTopLevel == destination
+                            val badgeCount = when (destination) {
+                                TopLevelDestination.HISTORY -> shellState.summary.suspiciousEventsCount
+                                TopLevelDestination.GALLERY -> shellState.summary.unreviewedPhotoCount
+                                else -> 0
+                            }
+                            NavigationRailItem(
+                                selected = selected,
+                                onClick = { navigateToTab(destination.route) },
+                                icon = {
+                                    DestinationIconWithBadge(
+                                        destination = destination,
+                                        selected = selected,
+                                        badgeCount = badgeCount,
+                                    )
+                                },
+                                label = {
+                                    Text(
+                                        text = stringResource(destination.labelRes),
+                                        maxLines = 1,
+                                    )
+                                },
+                                colors = NavigationRailItemDefaults.colors(
+                                    selectedIconColor = MaterialTheme.colorScheme.primary,
+                                    selectedTextColor = MaterialTheme.colorScheme.primary,
+                                    indicatorColor = MaterialTheme.colorScheme.primaryContainer,
+                                ),
+                                modifier = Modifier.testTag(destination.testTag),
+                            )
+                        }
+                    }
+                }
+
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxSize(),
+                    contentAlignment = Alignment.TopCenter,
+                ) {
+                    NavHost(
+                        navController = navController,
+                        startDestination = PhoneShieldRoute.HomeDashboard,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .widthIn(max = 840.dp)
+                            .let { mod ->
+                                if (useNavigationRail) mod.navigationBarsPadding() else mod
+                            },
+                    ) {
+                        composable<PhoneShieldRoute.HomeDashboard> {
+                            DashboardScreen(
+                                onNavigateToHistory = {
+                                    navigateToTab(PhoneShieldRoute.ActivityHistory)
+                                },
+                                onNavigateToGallery = {
+                                    navigateToTab(PhoneShieldRoute.IntruderGallery)
+                                },
+                                onNavigateToReports = {
+                                    navigateToTab(PhoneShieldRoute.Reports)
+                                },
+                            )
+                        }
+                        composable<PhoneShieldRoute.ActivityHistory> {
+                            ActivityHistoryScreen()
+                        }
+                        composable<PhoneShieldRoute.IntruderGallery> {
+                            IntruderGalleryScreen()
+                        }
+                        composable<PhoneShieldRoute.Reports> {
+                            ReportsScreen()
+                        }
+                        composable<PhoneShieldRoute.Settings> {
+                            SettingsScreen()
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ColumnWrapperForBottomBar(
+    borderColor: androidx.compose.ui.graphics.Color,
+    content: @Composable () -> Unit,
+) {
+    Column {
+        HorizontalDivider(color = borderColor, thickness = 1.dp)
+        content()
+    }
+}
+
+@Composable
+private fun DestinationIconWithBadge(
+    destination: TopLevelDestination,
+    selected: Boolean,
+    badgeCount: Int,
+) {
+    val securityColors = LocalSecurityColors.current
+    val iconVector = if (selected) destination.selectedIcon else destination.unselectedIcon
+    val label = stringResource(destination.labelRes)
+
+    if (badgeCount > 0) {
+        BadgedBox(
+            badge = {
+                Badge(
+                    containerColor = securityColors.alertRed,
+                    contentColor = MaterialTheme.colorScheme.onError,
+                ) {
+                    Text(badgeCount.coerceAtMost(99).toString())
+                }
+            }
+        ) {
+            Icon(imageVector = iconVector, contentDescription = label)
+        }
+    } else {
+        Icon(imageVector = iconVector, contentDescription = label)
+    }
+}

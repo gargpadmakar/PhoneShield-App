@@ -1,0 +1,27 @@
+package com.padmakar.phonesehield.domain.repository
+
+import com.padmakar.phonesehield.domain.model.SecurityPreferences
+import com.padmakar.phonesehield.domain.model.ThemeMode
+import kotlinx.coroutines.flow.Flow
+
+interface PreferencesRepository {
+    fun observePreferences(): Flow<SecurityPreferences>
+
+    suspend fun setThemeMode(themeMode: ThemeMode)
+
+    suspend fun setSuspiciousAlertsEnabled(enabled: Boolean)
+
+    suspend fun setNotificationsEnabled(enabled: Boolean)
+
+    suspend fun setHighContrastAlerts(enabled: Boolean)
+
+    suspend fun setBiometricLockEnabled(enabled: Boolean)
+
+    suspend fun setIntruderCaptureConsent(granted: Boolean)
+
+    suspend fun setFailedUnlockThreshold(threshold: Int)
+
+    suspend fun setReportRetentionDays(days: Int)
+
+    suspend fun resetAllPreferences()
+}

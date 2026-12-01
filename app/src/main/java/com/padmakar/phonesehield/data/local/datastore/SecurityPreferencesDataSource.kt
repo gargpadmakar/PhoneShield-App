@@ -1,0 +1,79 @@
+package com.padmakar.phonesehield.data.local.datastore
+
+import androidx.datastore.core.DataStore
+import androidx.datastore.preferences.core.Preferences
+import androidx.datastore.preferences.core.booleanPreferencesKey
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.stringPreferencesKey
+import com.padmakar.phonesehield.domain.model.SecurityPreferences
+import com.padmakar.phonesehield.domain.model.ThemeMode
+import javax.inject.Inject
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.map
+
+class SecurityPreferencesDataSource @Inject constructor(
+    private val dataStore: DataStore<Preferences>,
+) {
+    private object Keys {
+        val THEME_MODE = stringPreferencesKey("theme_mode")
+        val SUSPICIOUS_ALERTS_ENABLED = booleanPreferencesKey("suspicious_alerts_enabled")
+        val NOTIFICATIONS_ENABLED = booleanPreferencesKey("notifications_enabled")
+        val HIGH_CONTRAST_ALERTS = booleanPreferencesKey("high_contrast_alerts")
+        val BIOMETRIC_LOCK_ENABLED = booleanPreferencesKey("biometric_lock_enabled")
+        val INTRUDER_CAPTURE_CONSENT = booleanPreferencesKey("intruder_capture_consent")
+        val FAILED_UNLOCK_THRESHOLD = intPreferencesKey("failed_unlock_threshold")
+        val REPORT_RETENTION_DAYS = intPreferencesKey("report_retention_days")
+    }
+
+    val preferencesFlow: Flow<SecurityPreferences> = dataStore.data.map { prefs ->
+        val themeName = prefs[Keys.THEME_MODE] ?: ThemeMode.DARK.name
+        val themeMode = runCatching { ThemeMode.valueOf(themeName) }.getOrDefault(ThemeMode.DARK)
+        SecurityPreferences(
+            themeMode = themeMode,
+            suspiciousAlertsEnabled = prefs[Keys.SUSPICIOUS_ALERTS_ENABLED] ?: true,
+            notificationsEnabled = prefs[Keys.NOTIFICATIONS_ENABLED] ?: true,
+            highContrastAlerts = prefs[Keys.HIGH_CONTRAST_ALERTS] ?: true,
+            biometricLockEnabled = prefs[Keys.BIOMETRIC_LOCK_ENABLED] ?: false,
+            intruderCaptureConsent = prefs[Keys.INTRUDER_CAPTURE_CONSENT] ?: false,
+            failedUnlockThreshold = prefs[Keys.FAILED_UNLOCK_THRESHOLD] ?: 3,
+            reportRetentionDays = prefs[Keys.REPORT_RETENTION_DAYS] ?: 30,
+        )
+    }
+
+    suspend fun setThemeMode(themeMode: ThemeMode) {
+        dataStore.edit { it[Keys.THEME_MODE] = themeMode.name }
+    }
+
+    suspend fun setSuspiciousAlertsEnabled(enabled: Boolean) {
+        dataStore.edit { it[Keys.SUSPICIOUS_ALERTS_ENABLED] = enabled }
+    }
+
+    suspend fun setNotificationsEnabled(enabled: Boolean) {
+        dataStore.edit { it[Keys.NOTIFICATIONS_ENABLED] = enabled }
+    }
+
+    suspend fun setHighContrastAlerts(enabled: Boolean) {
+        dataStore.edit { it[Keys.HIGH_CONTRAST_ALERTS] = enabled }
+    }
+
+    suspend fun setBiometricLockEnabled(enabled: Boolean) {
+        dataStore.edit { it[Keys.BIOMETRIC_LOCK_ENABLED] = enabled }
+    }
+
+    suspend fun setIntruderCaptureConsent(granted: Boolean) {
+        dataStore.edit { it[Keys.INTRUDER_CAPTURE_CONSENT] = granted }
+    }
+
+    suspend fun setFailedUnlockThreshold(threshold: Int) {
+        dataStore.edit { it[Keys.FAILED_UNLOCK_THRESHOLD] = threshold.coerceIn(1, 10) }
+    }
+
+    suspend fun setReportRetentionDays(days: Int) {
+        dataStore.edit { it[Keys.REPORT_RETENTION_DAYS] = days.coerceIn(7, 365) }
+    }
+
+    suspend fun resetAllPreferences() {
+        dataStore.edit { it.clear() }
+    }
+}

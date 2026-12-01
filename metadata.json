@@ -1,0 +1,6 @@
+{
+  "name": "PhoneShield",
+  "description": "Mobile security dashboard, activity history, intruder gallery, audit reports, and device protection settings built with Jetpack Compose, Clean Architecture, Hilt, Room, and DataStore.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

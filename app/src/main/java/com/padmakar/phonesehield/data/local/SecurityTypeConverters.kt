@@ -1,0 +1,29 @@
+package com.padmakar.phonesehield.data.local
+
+import androidx.room.TypeConverter
+import com.padmakar.phonesehield.domain.model.DetectionMethod
+import com.padmakar.phonesehield.domain.model.EventSeverity
+import com.padmakar.phonesehield.domain.model.EventType
+
+class SecurityTypeConverters {
+    @TypeConverter
+    fun fromEventType(eventType: EventType): String = eventType.name
+
+    @TypeConverter
+    fun toEventType(value: String): EventType =
+        runCatching { EventType.valueOf(value) }.getOrDefault(EventType.SCREEN_ON)
+
+    @TypeConverter
+    fun fromDetectionMethod(method: DetectionMethod): String = method.name
+
+    @TypeConverter
+    fun toDetectionMethod(value: String): DetectionMethod =
+        runCatching { DetectionMethod.valueOf(value) }.getOrDefault(DetectionMethod.DETECTED)
+
+    @TypeConverter
+    fun fromSeverity(severity: EventSeverity): String = severity.name
+
+    @TypeConverter
+    fun toSeverity(value: String): EventSeverity =
+        runCatching { EventSeverity.valueOf(value) }.getOrDefault(EventSeverity.INFO)
+}
