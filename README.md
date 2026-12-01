@@ -317,6 +317,7 @@ All dependencies are centrally managed in [`gradle/libs.versions.toml`](gradle/l
 > **Platform Namespace Note**: Per build environment layout conventions, `namespace` remains `com.example` (hosting `MainActivity` and generated `R`), while the Android `applicationId` is `com.padmakar.phonesehield` and all PhoneShield application modules reside under `com.padmakar.phonesehield`.
 
 ```text
+.github/workflows/android-ci.yml                 # GitHub Actions CI/CD (Build, Lint, Tests & Signed Release)
 docs/screenshots/                                # README UI preview assets (excluded from APK)
 app/src/
 ├── main/
@@ -430,15 +431,29 @@ gradle :app:assembleRelease
 gradle :app:bundleRelease
 ```
 
+### CI/CD Pipeline (GitHub Actions)
+
+The repository includes an automated pipeline at [`.github/workflows/android-ci.yml`](.github/workflows/android-ci.yml) running on **Ubuntu**, **JDK 21 (Temurin)**, and **Gradle 9.3.1**:
+
+1. **`verify-and-test`** *(runs on pushes & PRs to `main` / `develop`, `v*` tags, and manual dispatch)*:
+   - Restores `debug.keystore` from `debug.keystore.base64`
+   - Runs `gradle :app:assembleDebug :app:compileReleaseKotlin`
+   - Runs Android Lint (`gradle :app:lintDebug`) and all JVM + Robolectric suites (`gradle :app:testDebugUnitTest`)
+   - Uploads test XML/HTML reports, Lint reports, and the debug APK as workflow artifacts
+2. **`release-build`** *(runs on `v*` tags or manual dispatch with `build_release: true`)*:
+   - Decodes upload keystore and builds R8-minified, resource-shrunk signed release outputs (`:app:assembleRelease :app:bundleRelease`)
+   - Uploads `.apk`, `.aab`, and ProGuard `mapping.txt` artifacts, and publishes tag releases automatically
+   - Required GitHub Actions repository secrets for release signing: `KEYSTORE_BASE64`, `STORE_PASSWORD`, `KEY_PASSWORD`
+
 ### Verification Coverage
 
-- **Debug Build & Release Kotlin Compile**: Verified with `:app:assembleDebug` and `:app:compileReleaseKotlin`. Release builds enable R8 (`isMinifyEnabled = true`, `isShrinkResources = true`) with tailored keep rules in [`app/proguard-rules.pro`](app/proguard-rules.pro) for Kotlinx Serialization, Room, `DeviceAdminReceiver`, `BroadcastReceiver`, and `Service`.
-- **Pure-JVM Unit Test Suites (21 Tests)**:
-  - `UnlockMonitoringCoordinatorTest` (`7` tests): consent/toggle gating, missing front camera / denied permission checks, locked keyguard `PHOTO_UNAVAILABLE`, FGS ineligibility, cooldown `SKIPPED`, successful front-camera `CAPTURED` linking, and OS/hardware exception handling.
+- **Debug Build, Lint & Release Kotlin Compile**: Verified with `:app:assembleDebug`, `:app:lintDebug`, and `:app:compileReleaseKotlin`. Release builds enable R8 (`isMinifyEnabled = true`, `isShrinkResources = true`) with tailored keep rules in [`app/proguard-rules.pro`](app/proguard-rules.pro) for Kotlinx Serialization, Room, `DeviceAdminReceiver`, `BroadcastReceiver`, and `Service`.
+- **Pure-JVM Unit Test Suites (22 Tests)**:
+  - `UnlockMonitoringCoordinatorTest` (`8` tests): consent/toggle gating, missing front camera / denied permission checks, transient keyguard settle + locked `PHOTO_UNAVAILABLE`, FGS ineligibility, cooldown `SKIPPED`, successful front-camera `CAPTURED` linking, and OS/hardware exception handling.
   - `SecurityRepositoryAndUseCasesTest` (`5` tests): transactional photo/event recording, unlock filtering (`CAPTURED` vs `PHOTO_UNAVAILABLE`), retention purge, period reporting, and full wipe.
   - `EventMonitoringUnitTest` (`5` tests): `ACTION_SCREEN_ON`, `ACTION_SCREEN_OFF`, `ACTION_USER_PRESENT` dispatch and duplicate suppression within the debounce window.
   - `ViewModelUnitTest` (`3` tests) & `ExampleUnitTest` (`1` test).
-- **Robolectric & Hardware Suites**: `PhoneShieldRobolectricSuiteTest` and `ExampleRobolectricTest` compile cleanly (`:app:compileDebugUnitTestKotlin`); local online environments can execute full Robolectric DB/UI tests while physical devices validate CameraX, `DeviceAdminReceiver`, `UsageStatsManager`, and `BiometricPrompt`.
+- **Robolectric & Hardware Suites**: `PhoneShieldRobolectricSuiteTest` and `ExampleRobolectricTest` compile cleanly (`:app:compileDebugUnitTestKotlin`); CI runners and local online environments execute the full Robolectric DB/UI suite while physical devices validate CameraX, `DeviceAdminReceiver`, `UsageStatsManager`, and `BiometricPrompt`.
 
 ---
 
