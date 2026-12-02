@@ -71,13 +71,13 @@ class UsageStatsReader @Inject constructor(
                 } else {
                     val aggregated = usageStatsManager.queryAndAggregateUsageStats(dayStart, dayEnd)
                     aggregated.values
-                        .filter { it.totalTimeInForeground > 0L && it.packageName != context.packageName }
+                        .filter { it.totalTimeInForeground > 0L }
                         .associate { it.packageName to (it.totalTimeInForeground to it.lastTimeUsed) }
                 }
 
                 val bucketEpochDay = date.toEpochDay()
                 val records = dayMap.entries
-                    .filter { (pkg, pair) -> pkg != context.packageName && pair.first > 0L }
+                    .filter { (_, pair) -> pair.first > 0L }
                     .map { (pkg, pair) ->
                         val appLabel = runCatching {
                             val appInfo = pm.getApplicationInfo(pkg, 0)
@@ -107,7 +107,9 @@ class UsageStatsReader @Inject constructor(
         endMillis: Long,
         isToday: Boolean,
     ): Map<String, Pair<Long, Long>> {
-        val events = runCatching { usageStatsManager.queryEvents(startMillis, endMillis) }.getOrNull()
+        // Query slightly before midnight so apps resumed before 00:00 and paused after 00:00 count cleanly
+        val queryStart = (startMillis - MIDNIGHT_LOOKBACK_MS).coerceAtLeast(0L)
+        val events = runCatching { usageStatsManager.queryEvents(queryStart, endMillis) }.getOrNull()
             ?: return emptyMap()
         val event = UsageEvents.Event()
         val activeStarts = HashMap<String, Long>()
@@ -117,34 +119,44 @@ class UsageStatsReader @Inject constructor(
         while (events.hasNextEvent()) {
             events.getNextEvent(event)
             val pkg = event.packageName ?: continue
-            if (pkg == context.packageName) continue
+            val ts = event.timeStamp
             when (event.eventType) {
                 EVENT_ACTIVITY_RESUMED -> {
-                    activeStarts[pkg] = event.timeStamp
-                    lastUsed[pkg] = maxOf(lastUsed[pkg] ?: 0L, event.timeStamp)
+                    activeStarts[pkg] = ts
+                    if (ts >= startMillis) {
+                        lastUsed[pkg] = maxOf(lastUsed[pkg] ?: 0L, ts)
+                    }
                 }
                 EVENT_ACTIVITY_PAUSED, EVENT_ACTIVITY_STOPPED -> {
-                    val start = activeStarts.remove(pkg) ?: continue
-                    val delta = (event.timeStamp - start).coerceAtLeast(0L)
-                    totals[pkg] = (totals[pkg] ?: 0L) + delta
-                    lastUsed[pkg] = maxOf(lastUsed[pkg] ?: 0L, event.timeStamp)
+                    val rawStart = activeStarts.remove(pkg) ?: continue
+                    val clampedStart = maxOf(rawStart, startMillis)
+                    val clampedEnd = minOf(ts, endMillis)
+                    if (clampedEnd > clampedStart) {
+                        totals[pkg] = (totals[pkg] ?: 0L) + (clampedEnd - clampedStart)
+                        lastUsed[pkg] = maxOf(lastUsed[pkg] ?: 0L, clampedEnd)
+                    }
                 }
-                EVENT_SCREEN_NON_INTERACTIVE -> {
-                    activeStarts.forEach { (activePkg, start) ->
-                        val delta = (event.timeStamp - start).coerceAtLeast(0L)
-                        totals[activePkg] = (totals[activePkg] ?: 0L) + delta
-                        lastUsed[activePkg] = maxOf(lastUsed[activePkg] ?: 0L, event.timeStamp)
+                EVENT_SCREEN_NON_INTERACTIVE, EVENT_DEVICE_SHUTDOWN -> {
+                    activeStarts.forEach { (activePkg, rawStart) ->
+                        val clampedStart = maxOf(rawStart, startMillis)
+                        val clampedEnd = minOf(ts, endMillis)
+                        if (clampedEnd > clampedStart) {
+                            totals[activePkg] = (totals[activePkg] ?: 0L) + (clampedEnd - clampedStart)
+                            lastUsed[activePkg] = maxOf(lastUsed[activePkg] ?: 0L, clampedEnd)
+                        }
                     }
                     activeStarts.clear()
                 }
             }
         }
 
-        if (isToday && activeStarts.isNotEmpty()) {
-            activeStarts.forEach { (activePkg, start) ->
-                val delta = (endMillis - start).coerceAtLeast(0L)
-                totals[activePkg] = (totals[activePkg] ?: 0L) + delta
-                lastUsed[activePkg] = maxOf(lastUsed[activePkg] ?: 0L, endMillis)
+        if (activeStarts.isNotEmpty()) {
+            activeStarts.forEach { (activePkg, rawStart) ->
+                val clampedStart = maxOf(rawStart, startMillis)
+                if (endMillis > clampedStart && (isToday || rawStart >= startMillis)) {
+                    totals[activePkg] = (totals[activePkg] ?: 0L) + (endMillis - clampedStart)
+                    lastUsed[activePkg] = maxOf(lastUsed[activePkg] ?: 0L, endMillis)
+                }
             }
         }
 
@@ -158,9 +170,11 @@ class UsageStatsReader @Inject constructor(
     }.getOrNull()
 
     private companion object {
+        const val MIDNIGHT_LOOKBACK_MS = 6 * 60 * 60 * 1000L
         const val EVENT_ACTIVITY_RESUMED = 1
         const val EVENT_ACTIVITY_PAUSED = 2
         const val EVENT_SCREEN_NON_INTERACTIVE = 16
         const val EVENT_ACTIVITY_STOPPED = 23
+        const val EVENT_DEVICE_SHUTDOWN = 26
     }
 }

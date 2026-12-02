@@ -87,7 +87,7 @@ fun ActivityHistoryScreen(
 
     BoxWithConstraints(modifier = modifier.fillMaxSize()) {
         val horizontalPad = if (maxWidth >= 600.dp) 24.dp else 16.dp
-        val stackSearchAndSort = maxWidth < 380.dp
+        val stackSearchAndSort = maxWidth < 560.dp
         val scrollFiltersWithList = maxHeight < 520.dp
 
         val filterChipRows: @Composable (Modifier) -> Unit = { rowMod ->
@@ -181,9 +181,11 @@ fun ActivityHistoryScreen(
                         onQueryChange = viewModel::updateSearchQuery,
                         modifier = Modifier.fillMaxWidth(),
                     )
-                    Row(
+                    @OptIn(ExperimentalLayoutApi::class)
+                    FlowRow(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
                         OutlinedButton(
                             onClick = launchCsvExport,
@@ -195,7 +197,7 @@ fun ActivityHistoryScreen(
                                 contentDescription = "Export CSV",
                                 modifier = Modifier.padding(end = 4.dp),
                             )
-                            Text("CSV")
+                            Text("Export CSV")
                         }
                         OutlinedButton(
                             onClick = viewModel::toggleSortOrder,
@@ -233,7 +235,7 @@ fun ActivityHistoryScreen(
                             contentDescription = "Export CSV",
                             modifier = Modifier.padding(end = 4.dp),
                         )
-                        Text("CSV")
+                        Text("Export CSV")
                     }
                     OutlinedButton(
                         onClick = viewModel::toggleSortOrder,

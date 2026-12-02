@@ -94,7 +94,7 @@ fun DashboardScreenTimeCard(
                     )
                     Column {
                         Text(
-                            text = "Screen Time Today",
+                            text = "Overall Phone Screen Time",
                             style = MaterialTheme.typography.labelLarge,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
@@ -102,6 +102,11 @@ fun DashboardScreenTimeCard(
                             text = formatUsageDuration(totalScreenTimeMillis),
                             style = MaterialTheme.typography.headlineMedium,
                             color = MaterialTheme.colorScheme.onSurface,
+                        )
+                        Text(
+                            text = "Total across all apps used today",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
                 }
@@ -221,15 +226,15 @@ fun PeriodScreenTimeCard(
                     )
                     Column {
                         Text(
-                            text = "$periodLabel Screen Time",
+                            text = "$periodLabel Phone Screen Time",
                             style = MaterialTheme.typography.titleMedium,
                             color = MaterialTheme.colorScheme.onSurface,
                         )
                         Text(
                             text = if (topApp != null) {
-                                "Top app: ${topApp.appName} (${formatUsageDuration(topApp.usageDurationMillis)})"
+                                "All apps total • Top: ${topApp.appName} (${formatUsageDuration(topApp.usageDurationMillis)})"
                             } else {
-                                "Foreground screen-on total from UsageStatsManager"
+                                "Overall phone screen time across all apps (via UsageStatsManager)"
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,

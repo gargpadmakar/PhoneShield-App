@@ -484,17 +484,17 @@ private fun buildManualSections(): List<ManualSectionItem> = listOf(
     ManualSectionItem(
         id = "screen_time",
         topic = ManualTopic.SCREEN_TIME,
-        title = "2. Screen Time & App Usage Analytics",
+        title = "2. Overall Phone Screen Time & App Usage",
         badge = "Live Stats",
         badgeTone = BadgeTone.SUCCESS,
-        summary = "Track daily screen time, top active apps, unlock frequency, and 7-day or 30-day usage trends.",
+        summary = "Track overall phone screen time across all apps, top active apps, unlock frequency, and 7-day or 30-day usage trends.",
         icon = Icons.Filled.AccessTime,
         steps = listOf(
-            "Home shows Today's Screen Time total, active app count, unlock count, and a color-coded proportional share bar across your top apps.",
-            "Reports → Screen Time & App Usage shows period total screen time, daily average, top app, and a 7-day daily bar chart.",
+            "Home shows Overall Phone Screen Time across all apps used today, active app count, unlock count, and a color-coded proportional share bar.",
+            "Reports → Screen Time & App Usage shows total phone screen time for Daily (1d), Weekly (7d), or Monthly (30d), daily average, top app, and a 7-day daily bar chart.",
             "Tap Refresh Usage inside Reports or pull-refresh on Home anytime to sync fresh OS foreground sessions from Android UsageStatsManager.",
         ),
-        note = "Android only exposes app usage metrics after you grant Usage Access in System Settings. PhoneShield computes per-day buckets locally and never uploads app activity.",
+        note = "Android only exposes app usage metrics after you grant Usage Access in System Settings. PhoneShield computes per-day buckets locally across all apps on the device and never uploads activity.",
     ),
     ManualSectionItem(
         id = "edr_console",
