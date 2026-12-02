@@ -189,6 +189,21 @@ private fun BiometricLockGateScreen(
 fun PhoneShieldScaffold(
     shellState: AppShellState,
     navController: NavHostController = rememberNavController(),
+    dashboardContent: @Composable (
+        onNavigateToHistory: () -> Unit,
+        onNavigateToGallery: () -> Unit,
+        onNavigateToReports: () -> Unit,
+    ) -> Unit = { onHistory, onGallery, onReports ->
+        DashboardScreen(
+            onNavigateToHistory = onHistory,
+            onNavigateToGallery = onGallery,
+            onNavigateToReports = onReports,
+        )
+    },
+    historyContent: @Composable () -> Unit = { ActivityHistoryScreen() },
+    galleryContent: @Composable () -> Unit = { IntruderGalleryScreen() },
+    reportsContent: @Composable () -> Unit = { ReportsScreen() },
+    settingsContent: @Composable () -> Unit = { SettingsScreen() },
 ) {
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentDestination = backStackEntry?.destination
@@ -367,29 +382,23 @@ fun PhoneShieldScaffold(
                             .widthIn(max = 1120.dp),
                     ) {
                         composable<PhoneShieldRoute.HomeDashboard> {
-                            DashboardScreen(
-                                onNavigateToHistory = {
-                                    navigateToTab(PhoneShieldRoute.ActivityHistory)
-                                },
-                                onNavigateToGallery = {
-                                    navigateToTab(PhoneShieldRoute.IntruderGallery)
-                                },
-                                onNavigateToReports = {
-                                    navigateToTab(PhoneShieldRoute.Reports)
-                                },
+                            dashboardContent(
+                                { navigateToTab(PhoneShieldRoute.ActivityHistory) },
+                                { navigateToTab(PhoneShieldRoute.IntruderGallery) },
+                                { navigateToTab(PhoneShieldRoute.Reports) },
                             )
                         }
                         composable<PhoneShieldRoute.ActivityHistory> {
-                            ActivityHistoryScreen()
+                            historyContent()
                         }
                         composable<PhoneShieldRoute.IntruderGallery> {
-                            IntruderGalleryScreen()
+                            galleryContent()
                         }
                         composable<PhoneShieldRoute.Reports> {
-                            ReportsScreen()
+                            reportsContent()
                         }
                         composable<PhoneShieldRoute.Settings> {
-                            SettingsScreen()
+                            settingsContent()
                         }
                     }
                 }

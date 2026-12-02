@@ -2,6 +2,11 @@ package com.padmakar.phonesehield
 
 import android.content.Context
 import android.content.Intent
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.material3.Text
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
@@ -212,14 +217,43 @@ class PhoneShieldRobolectricSuiteTest {
                         preferences = SecurityPreferences(themeMode = ThemeMode.DARK),
                         summary = SecuritySummary(),
                         isBiometricUnlocked = true,
-                    )
+                    ),
+                    dashboardContent = { _, _, _ ->
+                        Box(Modifier.fillMaxSize().testTag("dashboard_screen")) { Text("Dashboard") }
+                    },
+                    historyContent = {
+                        Box(Modifier.fillMaxSize().testTag("activity_history_screen")) { Text("History") }
+                    },
+                    galleryContent = {
+                        Box(Modifier.fillMaxSize().testTag("intruder_gallery_screen")) { Text("Gallery") }
+                    },
+                    reportsContent = {
+                        Box(Modifier.fillMaxSize().testTag("reports_screen")) { Text("Reports") }
+                    },
+                    settingsContent = {
+                        Box(Modifier.fillMaxSize().testTag("settings_screen")) { Text("Settings") }
+                    },
                 )
             }
         }
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("bottom_navigation_bar").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("dashboard_screen").assertIsDisplayed()
+
         composeTestRule.onNodeWithTag("nav_tab_history").performClick()
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("activity_history_screen").assertIsDisplayed()
+
+        composeTestRule.onNodeWithTag("nav_tab_gallery").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("intruder_gallery_screen").assertIsDisplayed()
+
+        composeTestRule.onNodeWithTag("nav_tab_reports").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("reports_screen").assertIsDisplayed()
+
+        composeTestRule.onNodeWithTag("nav_tab_settings").performClick()
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("settings_screen").assertIsDisplayed()
     }
 }
