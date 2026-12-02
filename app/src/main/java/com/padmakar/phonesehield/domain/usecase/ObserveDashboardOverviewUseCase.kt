@@ -31,6 +31,8 @@ data class DashboardOverview(
     val isCameraFgsActive: Boolean = false,
     val cameraAvailability: CameraMonitoringAvailability = CameraMonitoringAvailability.OPTED_OUT,
     val postureAudit: SecurityPostureAudit = SecurityPostureAudit(),
+    val todayScreenTimeMillis: Long = 0L,
+    val trackedAppsTodayCount: Int = 0,
 )
 
 class ObserveDashboardOverviewUseCase @Inject constructor(
@@ -63,7 +65,10 @@ class ObserveDashboardOverviewUseCase @Inject constructor(
             val summary = core.first
             val config = core.second
             val recentEvents = core.third
-            val usage = aux.usage.take(4)
+            val allUsageToday = aux.usage
+            val todayScreenTimeMillis = allUsageToday.sumOf { it.usageDurationMillis }
+            val trackedAppsTodayCount = allUsageToday.size
+            val usage = allUsageToday.take(4)
             val prefs = aux.prefs
             val permissions = aux.permissions
             val cameraFgsActive = aux.cameraFgsActive
@@ -293,6 +298,8 @@ class ObserveDashboardOverviewUseCase @Inject constructor(
                     gradeLabel = gradeLabel,
                     checks = checks,
                 ),
+                todayScreenTimeMillis = todayScreenTimeMillis,
+                trackedAppsTodayCount = trackedAppsTodayCount,
             )
         }
     }

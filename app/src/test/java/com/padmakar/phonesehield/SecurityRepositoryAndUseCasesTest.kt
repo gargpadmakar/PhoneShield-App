@@ -391,6 +391,13 @@ class FakePreferencesRepository : PreferencesRepository {
         prefsFlow.value = prefsFlow.value.copy(chargerUnplugAlertEnabled = enabled)
     }
 
+    override suspend fun setPackageTrusted(packageName: String, trusted: Boolean) {
+        val current = prefsFlow.value.trustedPackages
+        prefsFlow.value = prefsFlow.value.copy(
+            trustedPackages = if (trusted) current + packageName else current - packageName,
+        )
+    }
+
     override suspend fun resetAllPreferences() {
         prefsFlow.value = SecurityPreferences()
     }
@@ -592,6 +599,68 @@ class SecurityRepositoryAndUseCasesTest {
 
         deleteSnapshot(snapshotId)
         assertEquals(0, reportsUseCase(ReportPeriod.WEEKLY).first().snapshots.size)
+    }
+
+    @Test
+    fun `dashboard and reports compute per-day and period screen time accurately`() = runTest {
+        val securityRepo = FakeSecurityRepository()
+        val prefsRepo = FakePreferencesRepository()
+        val today = LocalDate.now()
+        val todayEpoch = today.toEpochDay()
+        val yesterdayEpoch = today.minusDays(1).toEpochDay()
+
+        val now = System.currentTimeMillis()
+        securityRepo.syncAppUsageRecords(
+            records = listOf(
+                AppUsageRecord(
+                    packageName = "com.whatsapp",
+                    appName = "WhatsApp",
+                    usageDurationMillis = 1_800_000L, // 30m
+                    lastTimeUsedMillis = now,
+                    bucketDateEpochDay = todayEpoch,
+                    syncedAtMillis = now,
+                ),
+                AppUsageRecord(
+                    packageName = "com.android.chrome",
+                    appName = "Chrome",
+                    usageDurationMillis = 900_000L, // 15m
+                    lastTimeUsedMillis = now - 10_000L,
+                    bucketDateEpochDay = todayEpoch,
+                    syncedAtMillis = now,
+                ),
+            ),
+            bucketDateEpochDay = todayEpoch,
+        )
+        securityRepo.syncAppUsageRecords(
+            records = listOf(
+                AppUsageRecord(
+                    packageName = "com.whatsapp",
+                    appName = "WhatsApp",
+                    usageDurationMillis = 1_200_000L, // 20m yesterday
+                    lastTimeUsedMillis = now - 86_400_000L,
+                    bucketDateEpochDay = yesterdayEpoch,
+                    syncedAtMillis = now,
+                ),
+            ),
+            bucketDateEpochDay = yesterdayEpoch,
+        )
+
+        val permsFlow = MutableStateFlow(PermissionReadinessSnapshot(hasUsageAccess = true))
+        val dashboardOverview = ObserveDashboardOverviewUseCase(securityRepo, prefsRepo)(
+            permissionsFlow = permsFlow,
+            isCameraFgsActiveFlow = flowOf(false),
+        ).first()
+
+        assertEquals(2_700_000L, dashboardOverview.todayScreenTimeMillis)
+        assertEquals(2, dashboardOverview.trackedAppsTodayCount)
+
+        val weeklyReport = ObserveReportsUseCase(securityRepo)(ReportPeriod.WEEKLY).first()
+        assertEquals(3_900_000L, weeklyReport.totalPeriodScreenTimeMillis)
+        assertEquals(7, weeklyReport.dailyScreenTime.size)
+        assertEquals(2_700_000L, weeklyReport.dailyScreenTime.last().durationMillis)
+        assertEquals(1_200_000L, weeklyReport.dailyScreenTime[weeklyReport.dailyScreenTime.size - 2].durationMillis)
+        assertEquals(2, weeklyReport.appUsage.size)
+        assertEquals(3_000_000L, weeklyReport.appUsage.first().usageDurationMillis)
     }
 
     @Test

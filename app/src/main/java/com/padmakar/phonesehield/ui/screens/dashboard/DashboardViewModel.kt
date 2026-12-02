@@ -2,9 +2,12 @@ package com.padmakar.phonesehield.ui.screens.dashboard
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.padmakar.phonesehield.core.edr.EndpointEdrScanner
 import com.padmakar.phonesehield.core.security.AntiTheftAlarmManager
 import com.padmakar.phonesehield.core.security.PermissionStatusChecker
 import com.padmakar.phonesehield.core.usage.UsageStatsReader
+import com.padmakar.phonesehield.domain.model.DeviceIntegritySnapshot
+import com.padmakar.phonesehield.domain.model.NetworkPostureSnapshot
 import com.padmakar.phonesehield.domain.model.PermissionReadinessSnapshot
 import com.padmakar.phonesehield.domain.repository.PreferencesRepository
 import com.padmakar.phonesehield.domain.repository.SecurityRepository
@@ -36,6 +39,8 @@ sealed interface DashboardUiState {
         val liveMonitoringDurationMillis: Long,
         val isAlarmActive: Boolean = false,
         val alarmReason: String? = null,
+        val edrIntegrity: DeviceIntegritySnapshot = DeviceIntegritySnapshot(),
+        val edrNetwork: NetworkPostureSnapshot = NetworkPostureSnapshot(),
         val monitoringErrorMessage: String? = null,
     ) : DashboardUiState
 }
@@ -49,10 +54,14 @@ class DashboardViewModel @Inject constructor(
     private val usageStatsReader: UsageStatsReader,
     private val monitoringController: MonitoringController,
     private val antiTheftAlarmManager: AntiTheftAlarmManager,
+    private val endpointEdrScanner: EndpointEdrScanner,
 ) : ViewModel() {
 
     private val permissionsFlow = MutableStateFlow(permissionChecker.getSnapshot())
     private val errorMessageFlow = MutableStateFlow<String?>(null)
+    private val edrTelemetryFlow = MutableStateFlow(
+        endpointEdrScanner.inspectDeviceIntegrity() to endpointEdrScanner.inspectNetworkPosture(),
+    )
 
     private val tickerFlow = flow {
         while (true) {
@@ -89,7 +98,8 @@ class DashboardViewModel @Inject constructor(
             isCameraFgsActiveFlow = monitoringController.isCameraFgsActive,
         ),
         liveStatusFlow,
-    ) { overview, live ->
+        edrTelemetryFlow,
+    ) { overview, live, edrTelemetry ->
         val config = overview.monitoringConfig
         val activeRunning = live.serviceRunning && config.isMonitoringEnabled
         val liveSessionMillis = if (activeRunning && config.monitoringStartedAtMillis != null) {
@@ -104,6 +114,8 @@ class DashboardViewModel @Inject constructor(
             liveMonitoringDurationMillis = config.totalAccumulatedMonitoringMillis + liveSessionMillis,
             isAlarmActive = live.isAlarmActive,
             alarmReason = live.alarmReason,
+            edrIntegrity = edrTelemetry.first,
+            edrNetwork = edrTelemetry.second,
             monitoringErrorMessage = live.errorMsg,
         )
     }.stateIn(
@@ -123,6 +135,10 @@ class DashboardViewModel @Inject constructor(
         val snapshot: PermissionReadinessSnapshot = permissionChecker.getSnapshot()
         permissionsFlow.value = snapshot
         viewModelScope.launch {
+            val freshEdr = withContext(Dispatchers.IO) {
+                endpointEdrScanner.inspectDeviceIntegrity() to endpointEdrScanner.inspectNetworkPosture()
+            }
+            edrTelemetryFlow.value = freshEdr
             if (monitoringController.isServiceRunning.value) {
                 val prefs = preferencesRepository.observePreferences().first()
                 val shouldArmCameraFgs = prefs.unlockPhotoMonitoringEnabled &&

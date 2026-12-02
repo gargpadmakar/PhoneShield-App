@@ -14,6 +14,8 @@
     <string name="subtitle_gallery">Unlock &amp; Intruder Vault</string>
     <string name="subtitle_reports">Integrity &amp; Audit Metrics</string>
     <string name="subtitle_settings">Preferences &amp; Storage</string>
+    <string name="subtitle_edr">Endpoint Detection &amp; Response</string>
+    <string name="subtitle_user_manual">Setup Guide, EDR &amp; FAQ</string>
 
     <!-- Dashboard -->
     <string name="dashboard_status_protected">Shield Monitoring Ready</string>

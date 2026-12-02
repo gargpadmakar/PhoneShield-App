@@ -31,5 +31,7 @@ interface PreferencesRepository {
 
     suspend fun setChargerUnplugAlertEnabled(enabled: Boolean)
 
+    suspend fun setPackageTrusted(packageName: String, trusted: Boolean)
+
     suspend fun resetAllPreferences()
 }

@@ -26,6 +26,7 @@ import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Lock
+import androidx.compose.material.icons.filled.MenuBook
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.PrivacyTip
 import androidx.compose.material.icons.filled.Security
@@ -83,6 +84,7 @@ private enum class ClearActionType(val label: String) {
 @Composable
 fun SettingsScreen(
     modifier: Modifier = Modifier,
+    onOpenUserManual: () -> Unit = {},
     viewModel: SettingsViewModel = hiltViewModel(),
 ) {
     val context = LocalContext.current
@@ -691,6 +693,17 @@ fun SettingsScreen(
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
+                    OutlinedButton(
+                        onClick = onOpenUserManual,
+                        modifier = Modifier.testTag("settings_open_user_manual_button"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.MenuBook,
+                            contentDescription = null,
+                            modifier = Modifier.padding(end = 6.dp),
+                        )
+                        Text("User Manual & Guide")
+                    }
                     OutlinedButton(
                         onClick = { showPrivacyDialog = true },
                         modifier = Modifier.testTag("privacy_policy_button"),

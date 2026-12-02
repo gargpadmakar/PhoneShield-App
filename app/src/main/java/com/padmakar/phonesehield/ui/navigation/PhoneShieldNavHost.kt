@@ -71,8 +71,10 @@ import com.example.R
 import com.padmakar.phonesehield.core.security.BiometricLockHelper
 import com.padmakar.phonesehield.ui.components.PhoneShieldTopBar
 import com.padmakar.phonesehield.ui.screens.dashboard.DashboardScreen
+import com.padmakar.phonesehield.ui.screens.edr.EdrConsoleScreen
 import com.padmakar.phonesehield.ui.screens.gallery.IntruderGalleryScreen
 import com.padmakar.phonesehield.ui.screens.history.ActivityHistoryScreen
+import com.padmakar.phonesehield.ui.screens.manual.UserManualScreen
 import com.padmakar.phonesehield.ui.screens.reports.ReportsScreen
 import com.padmakar.phonesehield.ui.screens.settings.SettingsScreen
 import com.padmakar.phonesehield.ui.theme.LocalSecurityColors
@@ -198,15 +200,50 @@ fun PhoneShieldScaffold(
             onNavigateToHistory = onHistory,
             onNavigateToGallery = onGallery,
             onNavigateToReports = onReports,
+            onNavigateToEdr = {
+                navController.navigate(PhoneShieldRoute.EdrCenter) {
+                    launchSingleTop = true
+                }
+            },
         )
     },
     historyContent: @Composable () -> Unit = { ActivityHistoryScreen() },
     galleryContent: @Composable () -> Unit = { IntruderGalleryScreen() },
     reportsContent: @Composable () -> Unit = { ReportsScreen() },
-    settingsContent: @Composable () -> Unit = { SettingsScreen() },
+    settingsContent: @Composable () -> Unit = {
+        SettingsScreen(
+            onOpenUserManual = {
+                navController.navigate(PhoneShieldRoute.UserManual) {
+                    launchSingleTop = true
+                }
+            },
+        )
+    },
+    edrContent: @Composable () -> Unit = { EdrConsoleScreen() },
+    manualContent: @Composable () -> Unit = {
+        UserManualScreen(
+            onOpenSettings = {
+                navController.navigate(PhoneShieldRoute.Settings) {
+                    popUpTo(navController.graph.findStartDestination().id) {
+                        saveState = true
+                    }
+                    launchSingleTop = true
+                    restoreState = true
+                }
+            },
+            onOpenEdr = {
+                navController.navigate(PhoneShieldRoute.EdrCenter) {
+                    launchSingleTop = true
+                }
+            },
+        )
+    },
 ) {
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentDestination = backStackEntry?.destination
+    val isEdrDestination = currentDestination?.hasRoute(PhoneShieldRoute.EdrCenter::class) == true
+    val isManualDestination = currentDestination?.hasRoute(PhoneShieldRoute.UserManual::class) == true
+    val isSubscreen = isEdrDestination || isManualDestination
     val activeTopLevel = TopLevelDestination.entries.firstOrNull { dest ->
         currentDestination?.hasRoute(dest.route::class) == true
     } ?: TopLevelDestination.HOME
@@ -236,13 +273,32 @@ fun PhoneShieldScaffold(
                 contentWindowInsets = WindowInsets(0, 0, 0, 0),
             topBar = {
                 PhoneShieldTopBar(
-                    title = if (activeTopLevel == TopLevelDestination.HOME) {
-                        stringResource(R.string.app_name)
-                    } else {
-                        stringResource(activeTopLevel.labelRes)
+                    title = when {
+                        isEdrDestination -> "EDR Console"
+                        isManualDestination -> "User Manual"
+                        activeTopLevel == TopLevelDestination.HOME -> stringResource(R.string.app_name)
+                        else -> stringResource(activeTopLevel.labelRes)
                     },
-                    subtitle = stringResource(activeTopLevel.subtitleRes),
+                    subtitle = when {
+                        isEdrDestination -> stringResource(R.string.subtitle_edr)
+                        isManualDestination -> stringResource(R.string.subtitle_user_manual)
+                        else -> stringResource(activeTopLevel.subtitleRes)
+                    },
                     hasAlert = hasAlert,
+                    onNavigateBack = if (isSubscreen) {
+                        { navController.popBackStack() }
+                    } else {
+                        null
+                    },
+                    onOpenManual = if (!isSubscreen) {
+                        {
+                            navController.navigate(PhoneShieldRoute.UserManual) {
+                                launchSingleTop = true
+                            }
+                        }
+                    } else {
+                        null
+                    },
                 )
             },
             bottomBar = {
@@ -399,6 +455,12 @@ fun PhoneShieldScaffold(
                         }
                         composable<PhoneShieldRoute.Settings> {
                             settingsContent()
+                        }
+                        composable<PhoneShieldRoute.EdrCenter> {
+                            edrContent()
+                        }
+                        composable<PhoneShieldRoute.UserManual> {
+                            manualContent()
                         }
                     }
                 }

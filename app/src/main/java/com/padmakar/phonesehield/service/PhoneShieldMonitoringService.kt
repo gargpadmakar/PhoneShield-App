@@ -4,10 +4,14 @@ import android.app.Service
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.ServiceInfo
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import android.os.Build
 import android.os.IBinder
 import androidx.core.content.ContextCompat
 import com.padmakar.phonesehield.core.camera.UnlockMonitoringCoordinator
+import com.padmakar.phonesehield.core.edr.EndpointEdrScanner
 import com.padmakar.phonesehield.core.notification.PhoneShieldNotificationManager
 import com.padmakar.phonesehield.core.security.AntiTheftAlarmManager
 import com.padmakar.phonesehield.core.security.PermissionStatusChecker
@@ -38,9 +42,12 @@ class PhoneShieldMonitoringService : Service() {
     @Inject lateinit var permissionChecker: PermissionStatusChecker
     @Inject lateinit var unlockMonitoringCoordinator: UnlockMonitoringCoordinator
     @Inject lateinit var antiTheftAlarmManager: AntiTheftAlarmManager
+    @Inject lateinit var endpointEdrScanner: EndpointEdrScanner
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var screenReceiver: ScreenAndUnlockReceiver? = null
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
+    private var lastCaptivePortalAlertMillis = 0L
     private var isMonitoringActive = false
     @Volatile
     private var isCameraFgsActive = false
@@ -76,6 +83,7 @@ class PhoneShieldMonitoringService : Service() {
         isMonitoringActive = true
         monitoringController.updateRunningState(true)
         registerScreenReceiver()
+        registerNetworkEdrSensor()
 
         val now = System.currentTimeMillis()
         serviceScope.launch {
@@ -84,9 +92,9 @@ class PhoneShieldMonitoringService : Service() {
                 SecurityEvent(
                     title = "Device Monitoring Started",
                     description = if (isCameraFgsActive) {
-                        "Foreground service active for Screen ON/OFF, Unlock broadcasts, and front-camera unlock capture (subject to OS rules)."
+                        "Foreground service active for Screen ON/OFF, Unlock broadcasts, EDR network watch, and front-camera unlock capture."
                     } else {
-                        "Foreground service listening for Screen ON, Screen OFF, and Unlock broadcasts."
+                        "Foreground service listening for Screen ON, Screen OFF, Unlock, and live EDR telemetry."
                     },
                     eventType = EventType.MONITORING_STARTED,
                     detectionMethod = DetectionMethod.DETECTED,
@@ -95,6 +103,20 @@ class PhoneShieldMonitoringService : Service() {
                     timestampMillis = now,
                 )
             )
+            val integrity = endpointEdrScanner.inspectDeviceIntegrity()
+            if (integrity.isUsbDebuggingEnabled) {
+                securityRepository.recordSecurityEvent(
+                    SecurityEvent(
+                        title = "EDR Alert: USB Debugging Active",
+                        description = "ADB debugging is enabled while endpoint monitoring is active.",
+                        eventType = EventType.EDR_DETECTION,
+                        detectionMethod = DetectionMethod.DETECTED,
+                        severity = EventSeverity.HIGH,
+                        sourceModule = "EndpointEdrSensor",
+                        timestampMillis = System.currentTimeMillis(),
+                    )
+                )
+            }
         }
     }
 
@@ -254,8 +276,54 @@ class PhoneShieldMonitoringService : Service() {
         screenReceiver = receiver
     }
 
+    private fun registerNetworkEdrSensor() {
+        if (networkCallback != null) return
+        val cm = getSystemService(CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) {
+                if (capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_CAPTIVE_PORTAL)) {
+                    val now = System.currentTimeMillis()
+                    if (now - lastCaptivePortalAlertMillis < 60_000L) return
+                    lastCaptivePortalAlertMillis = now
+                    serviceScope.launch {
+                        securityRepository.recordSecurityEvent(
+                            SecurityEvent(
+                                title = "EDR Alert: Captive Portal Detected",
+                                description = "Device joined a captive portal network that intercepts traffic. Avoid sensitive logins or enable VPN.",
+                                eventType = EventType.EDR_DETECTION,
+                                detectionMethod = DetectionMethod.DETECTED,
+                                severity = EventSeverity.HIGH,
+                                sourceModule = "NetworkEdrSensor",
+                                timestampMillis = now,
+                            )
+                        )
+                        val prefs = preferencesRepository.observePreferences().first()
+                        if (prefs.notificationsEnabled) {
+                            notificationManager.postSecurityAlert(
+                                title = "Captive Portal Wi-Fi Risk",
+                                body = "Connected network intercepts traffic via captive portal. Enable VPN before signing in.",
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        runCatching {
+            cm.registerDefaultNetworkCallback(callback)
+            networkCallback = callback
+        }
+    }
+
+    private fun unregisterNetworkEdrSensor() {
+        val cb = networkCallback ?: return
+        val cm = getSystemService(CONNECTIVITY_SERVICE) as? ConnectivityManager
+        runCatching { cm?.unregisterNetworkCallback(cb) }
+        networkCallback = null
+    }
+
     private fun stopMonitoringSession(reason: String) {
         antiTheftAlarmManager.stopAlarm()
+        unregisterNetworkEdrSensor()
         screenReceiver?.let { receiver ->
             runCatching { unregisterReceiver(receiver) }
         }
@@ -289,6 +357,7 @@ class PhoneShieldMonitoringService : Service() {
         if (isMonitoringActive) {
             stopMonitoringSession(reason = "Monitoring service destroyed by system or task removal")
         } else {
+            unregisterNetworkEdrSensor()
             screenReceiver?.let { runCatching { unregisterReceiver(it) } }
             screenReceiver = null
             isCameraFgsActive = false

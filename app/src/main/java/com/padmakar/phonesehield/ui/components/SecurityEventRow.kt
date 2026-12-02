@@ -23,10 +23,12 @@ import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.GppMaybe
 import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.PlayCircle
+import androidx.compose.material.icons.filled.Policy
 import androidx.compose.material.icons.filled.PowerOff
 import androidx.compose.material.icons.filled.ScreenLockPortrait
 import androidx.compose.material.icons.filled.Smartphone
 import androidx.compose.material.icons.filled.StopCircle
+import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
@@ -81,6 +83,8 @@ fun SecurityEventRow(
         EventType.MONITORING_STARTED -> Icons.Filled.PlayCircle
         EventType.MONITORING_STOPPED -> Icons.Filled.StopCircle
         EventType.CHARGER_DISCONNECTED -> Icons.Filled.PowerOff
+        EventType.EDR_DETECTION -> Icons.Filled.Policy
+        EventType.RESPONSE_ACTION -> Icons.Filled.VerifiedUser
     }
 
     Card(

@@ -1,5 +1,6 @@
 package com.padmakar.phonesehield.core.usage
 
+import android.app.usage.UsageEvents
 import android.app.usage.UsageStatsManager
 import android.content.Context
 import android.graphics.drawable.Drawable
@@ -17,49 +18,149 @@ class UsageStatsReader @Inject constructor(
     private val permissionChecker: PermissionStatusChecker,
 ) {
     fun readUsageRecords(daysBack: Int = 1): List<AppUsageRecord> {
-        if (!permissionChecker.getSnapshot().hasUsageAccess) return emptyList()
+        val byDay = readUsageRecordsByDay(daysBack = daysBack)
+        if (byDay.isEmpty()) return emptyList()
+        val zone = ZoneId.systemDefault()
+        val todayEpochDay = LocalDate.now(zone).toEpochDay()
+        return byDay.values
+            .flatten()
+            .groupBy { it.packageName }
+            .map { (_, list) ->
+                val latest = list.maxByOrNull { it.lastTimeUsedMillis } ?: list.first()
+                latest.copy(
+                    usageDurationMillis = list.sumOf { it.usageDurationMillis },
+                    bucketDateEpochDay = todayEpochDay,
+                )
+            }
+            .sortedByDescending { it.usageDurationMillis }
+    }
+
+    fun readUsageRecordsByDay(daysBack: Int = 1): Map<Long, List<AppUsageRecord>> {
+        if (!permissionChecker.getSnapshot().hasUsageAccess) return emptyMap()
 
         return runCatching {
             val usageStatsManager =
                 context.getSystemService(Context.USAGE_STATS_SERVICE) as? UsageStatsManager
-                    ?: return emptyList()
+                    ?: return emptyMap()
             val zone = ZoneId.systemDefault()
             val today = LocalDate.now(zone)
-            val startMillis = today
-                .minusDays((daysBack - 1).coerceAtLeast(0).toLong())
-                .atStartOfDay(zone)
-                .toInstant()
-                .toEpochMilli()
             val nowMillis = System.currentTimeMillis()
-
-            val aggregated = usageStatsManager.queryAndAggregateUsageStats(startMillis, nowMillis)
             val pm = context.packageManager
-            val bucketEpochDay = today.toEpochDay()
+            val count = daysBack.coerceIn(1, 30)
+            val result = linkedMapOf<Long, List<AppUsageRecord>>()
 
-            aggregated.values
-                .filter { stats ->
-                    stats.totalTimeInForeground > 0L && stats.packageName != context.packageName
+            for (offset in (count - 1) downTo 0) {
+                val date = today.minusDays(offset.toLong())
+                val dayStart = date.atStartOfDay(zone).toInstant().toEpochMilli()
+                val dayEnd = if (offset == 0) {
+                    nowMillis
+                } else {
+                    date.plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
                 }
-                .map { stats ->
-                    val appLabel = runCatching {
-                        val appInfo = pm.getApplicationInfo(stats.packageName, 0)
-                        pm.getApplicationLabel(appInfo).toString()
-                    }.getOrElse { stats.packageName }
+                if (dayEnd <= dayStart) continue
 
-                    AppUsageRecord(
-                        packageName = stats.packageName,
-                        appName = appLabel,
-                        usageDurationMillis = stats.totalTimeInForeground,
-                        lastTimeUsedMillis = stats.lastTimeUsed,
-                        bucketDateEpochDay = bucketEpochDay,
-                        syncedAtMillis = nowMillis,
-                    )
+                val durationsFromEvents = computeDurationsFromUsageEvents(
+                    usageStatsManager = usageStatsManager,
+                    startMillis = dayStart,
+                    endMillis = dayEnd,
+                    isToday = offset == 0,
+                )
+
+                val dayMap: Map<String, Pair<Long, Long>> = if (durationsFromEvents.isNotEmpty()) {
+                    durationsFromEvents
+                } else {
+                    val aggregated = usageStatsManager.queryAndAggregateUsageStats(dayStart, dayEnd)
+                    aggregated.values
+                        .filter { it.totalTimeInForeground > 0L && it.packageName != context.packageName }
+                        .associate { it.packageName to (it.totalTimeInForeground to it.lastTimeUsed) }
                 }
-                .sortedByDescending { it.usageDurationMillis }
-        }.getOrDefault(emptyList())
+
+                val bucketEpochDay = date.toEpochDay()
+                val records = dayMap.entries
+                    .filter { (pkg, pair) -> pkg != context.packageName && pair.first > 0L }
+                    .map { (pkg, pair) ->
+                        val appLabel = runCatching {
+                            val appInfo = pm.getApplicationInfo(pkg, 0)
+                            pm.getApplicationLabel(appInfo).toString()
+                        }.getOrElse { pkg }
+
+                        AppUsageRecord(
+                            packageName = pkg,
+                            appName = appLabel,
+                            usageDurationMillis = pair.first,
+                            lastTimeUsedMillis = pair.second,
+                            bucketDateEpochDay = bucketEpochDay,
+                            syncedAtMillis = nowMillis,
+                        )
+                    }
+                    .sortedByDescending { it.usageDurationMillis }
+
+                result[bucketEpochDay] = records
+            }
+            result
+        }.getOrDefault(emptyMap())
+    }
+
+    private fun computeDurationsFromUsageEvents(
+        usageStatsManager: UsageStatsManager,
+        startMillis: Long,
+        endMillis: Long,
+        isToday: Boolean,
+    ): Map<String, Pair<Long, Long>> {
+        val events = runCatching { usageStatsManager.queryEvents(startMillis, endMillis) }.getOrNull()
+            ?: return emptyMap()
+        val event = UsageEvents.Event()
+        val activeStarts = HashMap<String, Long>()
+        val totals = HashMap<String, Long>()
+        val lastUsed = HashMap<String, Long>()
+
+        while (events.hasNextEvent()) {
+            events.getNextEvent(event)
+            val pkg = event.packageName ?: continue
+            if (pkg == context.packageName) continue
+            when (event.eventType) {
+                EVENT_ACTIVITY_RESUMED -> {
+                    activeStarts[pkg] = event.timeStamp
+                    lastUsed[pkg] = maxOf(lastUsed[pkg] ?: 0L, event.timeStamp)
+                }
+                EVENT_ACTIVITY_PAUSED, EVENT_ACTIVITY_STOPPED -> {
+                    val start = activeStarts.remove(pkg) ?: continue
+                    val delta = (event.timeStamp - start).coerceAtLeast(0L)
+                    totals[pkg] = (totals[pkg] ?: 0L) + delta
+                    lastUsed[pkg] = maxOf(lastUsed[pkg] ?: 0L, event.timeStamp)
+                }
+                EVENT_SCREEN_NON_INTERACTIVE -> {
+                    activeStarts.forEach { (activePkg, start) ->
+                        val delta = (event.timeStamp - start).coerceAtLeast(0L)
+                        totals[activePkg] = (totals[activePkg] ?: 0L) + delta
+                        lastUsed[activePkg] = maxOf(lastUsed[activePkg] ?: 0L, event.timeStamp)
+                    }
+                    activeStarts.clear()
+                }
+            }
+        }
+
+        if (isToday && activeStarts.isNotEmpty()) {
+            activeStarts.forEach { (activePkg, start) ->
+                val delta = (endMillis - start).coerceAtLeast(0L)
+                totals[activePkg] = (totals[activePkg] ?: 0L) + delta
+                lastUsed[activePkg] = maxOf(lastUsed[activePkg] ?: 0L, endMillis)
+            }
+        }
+
+        return totals.entries.associate { (pkg, total) ->
+            pkg to (total to (lastUsed[pkg] ?: endMillis))
+        }
     }
 
     fun loadAppIcon(packageName: String): Drawable? = runCatching {
         context.packageManager.getApplicationIcon(packageName)
     }.getOrNull()
+
+    private companion object {
+        const val EVENT_ACTIVITY_RESUMED = 1
+        const val EVENT_ACTIVITY_PAUSED = 2
+        const val EVENT_SCREEN_NON_INTERACTIVE = 16
+        const val EVENT_ACTIVITY_STOPPED = 23
+    }
 }

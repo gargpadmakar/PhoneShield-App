@@ -10,6 +10,8 @@ enum class EventType(val displayName: String) {
     MONITORING_STARTED("Monitoring Started"),
     MONITORING_STOPPED("Monitoring Stopped"),
     CHARGER_DISCONNECTED("Charger Unplugged"),
+    EDR_DETECTION("EDR Detection"),
+    RESPONSE_ACTION("EDR Response"),
 }
 
 enum class DetectionMethod(val displayName: String, val explanation: String) {
@@ -79,6 +81,8 @@ data class SecurityEvent(
         get() = eventType == EventType.FAILED_AUTH ||
             eventType == EventType.INTRUDER_CAPTURE ||
             eventType == EventType.CHARGER_DISCONNECTED ||
+            (eventType == EventType.EDR_DETECTION &&
+                (severity == EventSeverity.HIGH || severity == EventSeverity.CRITICAL)) ||
             severity == EventSeverity.HIGH ||
             severity == EventSeverity.CRITICAL
 }
@@ -257,4 +261,5 @@ data class SecurityPreferences(
     val reportRetentionDays: Int = 30,
     val autoSirenOnFailedAuth: Boolean = false,
     val chargerUnplugAlertEnabled: Boolean = false,
+    val trustedPackages: Set<String> = emptySet(),
 )

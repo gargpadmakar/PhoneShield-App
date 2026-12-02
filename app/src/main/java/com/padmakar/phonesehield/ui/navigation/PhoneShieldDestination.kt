@@ -31,6 +31,12 @@ sealed interface PhoneShieldRoute {
 
     @Serializable
     data object Settings : PhoneShieldRoute
+
+    @Serializable
+    data object EdrCenter : PhoneShieldRoute
+
+    @Serializable
+    data object UserManual : PhoneShieldRoute
 }
 
 enum class TopLevelDestination(

@@ -110,6 +110,7 @@ class ViewModelUnitTest {
         prefsRepo.setCaptureCooldownSeconds(180)
         prefsRepo.setChargerUnplugAlertEnabled(true)
         prefsRepo.setAutoSirenOnFailedAuth(true)
+        prefsRepo.setPackageTrusted("com.example.sideload", true)
 
         val updated = prefsRepo.observePreferences().first()
         assertEquals(ThemeMode.LIGHT, updated.themeMode)
@@ -120,6 +121,7 @@ class ViewModelUnitTest {
         assertEquals(180, updated.captureCooldownSeconds)
         assertEquals(true, updated.chargerUnplugAlertEnabled)
         assertEquals(true, updated.autoSirenOnFailedAuth)
+        assertEquals(setOf("com.example.sideload"), updated.trustedPackages)
 
         prefsRepo.resetAllPreferences()
         val reset = prefsRepo.observePreferences().first()
@@ -131,6 +133,7 @@ class ViewModelUnitTest {
         assertEquals(30, reset.captureCooldownSeconds)
         assertEquals(false, reset.chargerUnplugAlertEnabled)
         assertEquals(false, reset.autoSirenOnFailedAuth)
+        assertEquals(emptySet<String>(), reset.trustedPackages)
     }
 
     @Test

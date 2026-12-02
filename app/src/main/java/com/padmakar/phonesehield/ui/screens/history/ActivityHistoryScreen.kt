@@ -126,7 +126,8 @@ fun ActivityHistoryScreen(
                     EventType.entries.forEach { eventType ->
                         val isSuspiciousChip = eventType == EventType.FAILED_AUTH ||
                             eventType == EventType.INTRUDER_CAPTURE ||
-                            eventType == EventType.CHARGER_DISCONNECTED
+                            eventType == EventType.CHARGER_DISCONNECTED ||
+                            eventType == EventType.EDR_DETECTION
                         FilterChip(
                             selected = uiState.selectedEventType == eventType,
                             onClick = {

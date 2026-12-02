@@ -104,13 +104,15 @@ class ReportsViewModel @Inject constructor(
         if (granted) {
             val days = selectedPeriod.value.days.coerceAtMost(7)
             viewModelScope.launch {
-                val records = withContext(Dispatchers.IO) {
-                    usageStatsReader.readUsageRecords(daysBack = days)
+                val byDay = withContext(Dispatchers.IO) {
+                    usageStatsReader.readUsageRecordsByDay(daysBack = days)
                 }
-                securityRepository.syncAppUsageRecords(
-                    records = records,
-                    bucketDateEpochDay = LocalDate.now().toEpochDay(),
-                )
+                byDay.forEach { (epochDay, records) ->
+                    securityRepository.syncAppUsageRecords(
+                        records = records,
+                        bucketDateEpochDay = epochDay,
+                    )
+                }
             }
         }
     }

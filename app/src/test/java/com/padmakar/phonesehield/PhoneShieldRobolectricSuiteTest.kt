@@ -19,6 +19,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 import androidx.sqlite.db.SupportSQLiteOpenHelper
 import androidx.sqlite.db.framework.FrameworkSQLiteOpenHelperFactory
 import androidx.test.core.app.ApplicationProvider
+import com.padmakar.phonesehield.core.edr.EndpointEdrScanner
 import com.padmakar.phonesehield.core.security.PermissionStatusChecker
 import com.padmakar.phonesehield.data.local.PhoneShieldDatabase
 import com.padmakar.phonesehield.data.local.entity.IntruderPhotoEntity
@@ -338,5 +339,18 @@ class PhoneShieldRobolectricSuiteTest {
         composeTestRule.onNodeWithTag("nav_tab_settings").performClick()
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithTag("settings_screen").assertIsDisplayed()
+    }
+
+    @Test
+    fun `endpoint edr scanner produces real telemetry sweep and forensic report`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val scanner = EndpointEdrScanner(context)
+        val report = scanner.runFullSweep()
+
+        assertTrue(report.postureScore in 0..100)
+        assertTrue(report.findings.isNotEmpty())
+        val forensicText = scanner.buildForensicBundleText(report, emptyList())
+        assertTrue(forensicText.contains("PHONESHIELD ENDPOINT DETECTION & RESPONSE (EDR) TELEMETRY REPORT"))
+        assertTrue(forensicText.contains("NETWORK & TRANSPORT"))
     }
 }

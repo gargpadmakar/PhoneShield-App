@@ -23,6 +23,7 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.NotificationsOff
+import androidx.compose.material.icons.filled.Radar
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Button
@@ -49,6 +50,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import com.padmakar.phonesehield.domain.model.DeviceIntegritySnapshot
+import com.padmakar.phonesehield.domain.model.NetworkPostureSnapshot
 import com.padmakar.phonesehield.domain.model.SecurityCheckStatus
 import com.padmakar.phonesehield.domain.model.SecurityPostureAudit
 import com.padmakar.phonesehield.ui.components.BadgeTone
@@ -390,6 +393,93 @@ fun SecurityPostureCard(
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun EdrDefenseQuickCard(
+    integrity: DeviceIntegritySnapshot,
+    network: NetworkPostureSnapshot,
+    onOpenEdrConsole: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val securityColors = LocalSecurityColors.current
+    val hasActiveWarning = integrity.hasRootIndicators ||
+        integrity.isUsbDebuggingEnabled ||
+        network.isCaptivePortal
+
+    Card(
+        shape = MaterialTheme.shapes.large,
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+        border = BorderStroke(
+            1.dp,
+            if (hasActiveWarning) securityColors.alertRed.copy(alpha = 0.45f) else securityColors.cardBorder,
+        ),
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("edr_dashboard_quick_card"),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Radar,
+                        contentDescription = "EDR Defense Console",
+                        tint = if (hasActiveWarning) securityColors.alertRed else MaterialTheme.colorScheme.primary,
+                    )
+                    Text(
+                        text = "Endpoint Detection & Response",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                }
+                StatusBadge(
+                    label = when {
+                        integrity.hasRootIndicators -> "Root Signal"
+                        integrity.isUsbDebuggingEnabled -> "ADB Active"
+                        network.isCaptivePortal -> "Captive Wi-Fi"
+                        network.isVpnActive || network.isPrivateDnsActive -> "Shielded"
+                        else -> "Ready"
+                    },
+                    tone = if (hasActiveWarning) BadgeTone.DANGER else BadgeTone.SUCCESS,
+                    showDot = hasActiveWarning,
+                )
+            }
+
+            Text(
+                text = "Patch ${integrity.securityPatchLevel} • ${network.riskSummary}. Audit sideloaded apps, Private DNS, USB debugging, and run containment playbooks.",
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+
+            Button(
+                onClick = onOpenEdrConsole,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("dashboard_open_edr_console"),
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Radar,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp),
+                )
+                Spacer(modifier = Modifier.size(8.dp))
+                Text("Open EDR Threat & Response Console")
             }
         }
     }

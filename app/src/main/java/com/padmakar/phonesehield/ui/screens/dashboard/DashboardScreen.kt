@@ -51,6 +51,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
 import com.padmakar.phonesehield.core.security.PermissionStatusChecker
 import com.padmakar.phonesehield.ui.components.AppUsageRecordRow
+import com.padmakar.phonesehield.ui.components.DashboardScreenTimeCard
 import com.padmakar.phonesehield.ui.components.EmptySecurityState
 import com.padmakar.phonesehield.ui.components.ProtectionModuleCard
 import com.padmakar.phonesehield.ui.components.SecurityEventRow
@@ -65,6 +66,7 @@ fun DashboardScreen(
     onNavigateToHistory: () -> Unit,
     onNavigateToGallery: () -> Unit,
     onNavigateToReports: () -> Unit,
+    onNavigateToEdr: () -> Unit = {},
     modifier: Modifier = Modifier,
     viewModel: DashboardViewModel = hiltViewModel(),
 ) {
@@ -267,6 +269,14 @@ fun DashboardScreen(
                         )
                     }
 
+                    item(key = "edr_quick_card") {
+                        EdrDefenseQuickCard(
+                            integrity = state.edrIntegrity,
+                            network = state.edrNetwork,
+                            onOpenEdrConsole = onNavigateToEdr,
+                        )
+                    }
+
                     item(key = "last_suspicious_card") {
                         val lastSuspicious = summary.lastSuspiciousEvent
                         Card(
@@ -337,7 +347,7 @@ fun DashboardScreen(
                             verticalArrangement = Arrangement.spacedBy(4.dp),
                         ) {
                             Text(
-                                text = "Today's App Usage",
+                                text = "Today's Screen Time",
                                 style = MaterialTheme.typography.titleLarge,
                                 color = MaterialTheme.colorScheme.onBackground,
                             )
@@ -345,7 +355,7 @@ fun DashboardScreen(
                                 onClick = onNavigateToReports,
                                 modifier = Modifier.testTag("dashboard_view_usage_reports"),
                             ) {
-                                Text("Full Usage")
+                                Text("Screen Time Report")
                             }
                         }
                     }
@@ -422,6 +432,14 @@ fun DashboardScreen(
                             }
                         }
                     } else if (isTwoColContent) {
+                        item(key = "dashboard_screen_time_summary") {
+                            DashboardScreenTimeCard(
+                                totalScreenTimeMillis = overview.todayScreenTimeMillis,
+                                trackedAppsCount = overview.trackedAppsTodayCount,
+                                unlockCount = summary.unlockCount,
+                                topApps = overview.topAppUsage,
+                            )
+                        }
                         val usageRows = overview.topAppUsage.chunked(2)
                         items(
                             items = usageRows,
@@ -443,6 +461,14 @@ fun DashboardScreen(
                             }
                         }
                     } else {
+                        item(key = "dashboard_screen_time_summary") {
+                            DashboardScreenTimeCard(
+                                totalScreenTimeMillis = overview.todayScreenTimeMillis,
+                                trackedAppsCount = overview.trackedAppsTodayCount,
+                                unlockCount = summary.unlockCount,
+                                topApps = overview.topAppUsage,
+                            )
+                        }
                         items(
                             items = overview.topAppUsage,
                             key = { "usage_${it.packageName}" },

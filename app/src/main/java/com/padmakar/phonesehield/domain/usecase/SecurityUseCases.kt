@@ -42,6 +42,12 @@ class ObserveIntruderGalleryUseCase @Inject constructor(
     operator fun invoke(): Flow<List<IntruderPhoto>> = securityRepository.observeIntruderPhotos()
 }
 
+data class DailyScreenTimePoint(
+    val label: String,
+    val epochDay: Long,
+    val durationMillis: Long,
+)
+
 data class ReportsOverview(
     val period: ReportPeriod,
     val summary: SecuritySummary,
@@ -50,6 +56,8 @@ data class ReportsOverview(
     val appUsage: List<AppUsageRecord>,
     val photos: List<IntruderPhoto>,
     val snapshots: List<SecurityReportSnapshot>,
+    val dailyScreenTime: List<DailyScreenTimePoint> = emptyList(),
+    val totalPeriodScreenTimeMillis: Long = 0L,
 )
 
 class ObserveReportsUseCase @Inject constructor(
@@ -111,6 +119,18 @@ class ObserveReportsUseCase @Inject constructor(
                 }
                 .sortedByDescending { it.usageDurationMillis }
 
+            val usageByDay = data.third.groupBy { it.bucketDateEpochDay }
+            val dailyScreenTime = (0 until bucketDays).map { offset ->
+                val date = trendStart.plusDays(offset.toLong())
+                val dayRecords = usageByDay[date.toEpochDay()].orEmpty()
+                DailyScreenTimePoint(
+                    label = date.format(dayLabelFormatter),
+                    epochDay = date.toEpochDay(),
+                    durationMillis = dayRecords.sumOf { it.usageDurationMillis },
+                )
+            }
+            val totalScreenTimeMillis = aggregatedUsage.sumOf { it.usageDurationMillis }
+
             ReportsOverview(
                 period = period,
                 summary = data.first,
@@ -119,6 +139,8 @@ class ObserveReportsUseCase @Inject constructor(
                 appUsage = aggregatedUsage,
                 photos = vault.first.filter { it.timestampMillis >= sinceMillis },
                 snapshots = vault.second,
+                dailyScreenTime = dailyScreenTime,
+                totalPeriodScreenTimeMillis = totalScreenTimeMillis,
             )
         }
     }

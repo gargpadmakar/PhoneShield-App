@@ -6,6 +6,7 @@ import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
+import androidx.datastore.preferences.core.stringSetPreferencesKey
 import com.padmakar.phonesehield.domain.model.SecurityPreferences
 import com.padmakar.phonesehield.domain.model.ThemeMode
 import javax.inject.Inject
@@ -28,6 +29,7 @@ class SecurityPreferencesDataSource @Inject constructor(
         val REPORT_RETENTION_DAYS = intPreferencesKey("report_retention_days")
         val AUTO_SIREN_ON_FAILED_AUTH = booleanPreferencesKey("auto_siren_on_failed_auth")
         val CHARGER_UNPLUG_ALERT_ENABLED = booleanPreferencesKey("charger_unplug_alert_enabled")
+        val TRUSTED_PACKAGES = stringSetPreferencesKey("trusted_packages")
     }
 
     val preferencesFlow: Flow<SecurityPreferences> = dataStore.data.map { prefs ->
@@ -46,6 +48,7 @@ class SecurityPreferencesDataSource @Inject constructor(
             reportRetentionDays = prefs[Keys.REPORT_RETENTION_DAYS] ?: 30,
             autoSirenOnFailedAuth = prefs[Keys.AUTO_SIREN_ON_FAILED_AUTH] ?: false,
             chargerUnplugAlertEnabled = prefs[Keys.CHARGER_UNPLUG_ALERT_ENABLED] ?: false,
+            trustedPackages = prefs[Keys.TRUSTED_PACKAGES] ?: emptySet(),
         )
     }
 
@@ -95,6 +98,17 @@ class SecurityPreferencesDataSource @Inject constructor(
 
     suspend fun setChargerUnplugAlertEnabled(enabled: Boolean) {
         dataStore.edit { it[Keys.CHARGER_UNPLUG_ALERT_ENABLED] = enabled }
+    }
+
+    suspend fun setPackageTrusted(packageName: String, trusted: Boolean) {
+        dataStore.edit { prefs ->
+            val current = prefs[Keys.TRUSTED_PACKAGES] ?: emptySet()
+            prefs[Keys.TRUSTED_PACKAGES] = if (trusted) {
+                current + packageName
+            } else {
+                current - packageName
+            }
+        }
     }
 
     suspend fun resetAllPreferences() {

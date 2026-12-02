@@ -66,6 +66,7 @@ import com.padmakar.phonesehield.ui.components.BadgeTone
 import com.padmakar.phonesehield.ui.components.BarDatum
 import com.padmakar.phonesehield.ui.components.ConfirmClearDialog
 import com.padmakar.phonesehield.ui.components.EmptySecurityState
+import com.padmakar.phonesehield.ui.components.PeriodScreenTimeCard
 import com.padmakar.phonesehield.ui.components.SecurityBreakdownBarChart
 import com.padmakar.phonesehield.ui.components.SecurityTrendChart
 import com.padmakar.phonesehield.ui.components.StatusBadge
@@ -235,7 +236,7 @@ fun ReportsScreen(
 
             item(key = "usage_header") {
                 Text(
-                    text = "Application Usage (${uiState.selectedPeriod.label})",
+                    text = "Screen Time & App Usage (${uiState.selectedPeriod.label})",
                     style = MaterialTheme.typography.titleLarge,
                     color = MaterialTheme.colorScheme.onBackground,
                 )
@@ -294,6 +295,14 @@ fun ReportsScreen(
                     )
                 }
             } else if (isTwoColCards) {
+                item(key = "reports_screen_time_summary") {
+                    PeriodScreenTimeCard(
+                        periodLabel = uiState.selectedPeriod.label,
+                        totalScreenTimeMillis = overview.totalPeriodScreenTimeMillis,
+                        dailyPoints = overview.dailyScreenTime,
+                        topApp = overview.appUsage.firstOrNull(),
+                    )
+                }
                 val usagePairs = overview.appUsage.take(10).chunked(2)
                 items(
                     items = usagePairs,
@@ -315,6 +324,14 @@ fun ReportsScreen(
                     }
                 }
             } else {
+                item(key = "reports_screen_time_summary") {
+                    PeriodScreenTimeCard(
+                        periodLabel = uiState.selectedPeriod.label,
+                        totalScreenTimeMillis = overview.totalPeriodScreenTimeMillis,
+                        dailyPoints = overview.dailyScreenTime,
+                        topApp = overview.appUsage.firstOrNull(),
+                    )
+                }
                 items(
                     items = overview.appUsage.take(10),
                     key = { "report_usage_${it.packageName}" },

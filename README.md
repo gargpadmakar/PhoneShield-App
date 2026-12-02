@@ -5,14 +5,14 @@
   <img alt="Language" src="https://img.shields.io/badge/Kotlin-2.4.21-0F172A?style=for-the-badge&logo=kotlin&logoColor=38BDF8" />
   <img alt="UI" src="https://img.shields.io/badge/Jetpack%20Compose-Material%203-0F172A?style=for-the-badge&logo=jetpackcompose&logoColor=38BDF8" />
   <img alt="Architecture" src="https://img.shields.io/badge/Architecture-Clean%20%2B%20MVVM%20%2B%20Hilt-0F172A?style=for-the-badge" />
-  <img alt="Storage" src="https://img.shields.io/badge/Persistence-100%25%20On--Device%20(Room%20v3%20%2B%20DataStore)-0F172A?style=for-the-badge" />
+  <img alt="Storage" src="https://img.shields.io/badge/Persistence-100%25%20On--Device%20(Room%20v4%20%2B%20DataStore)-0F172A?style=for-the-badge" />
 </p>
 
-> **Package:** `com.padmakar.phonesehield` &nbsp;|&nbsp; **Min SDK:** `26` (Android 8.0) &nbsp;|&nbsp; **Target / Compile SDK:** `36` &nbsp;|&nbsp; **Zero Cloud Telemetry**
+> **Package:** `com.padmakar.phonesehield` &nbsp;|&nbsp; **Min SDK:** `26` (Android 8.0) &nbsp;|&nbsp; **Target / Compile SDK:** `36` &nbsp;|&nbsp; **Zero Cloud Telemetry** &nbsp;|&nbsp; **[Read the Full User Manual →](USER_MANUAL.md)**
 
-PhoneShield is a native, privacy-first Android security telemetry, audit, and consented intruder-vault platform built with **Kotlin**, **Jetpack Compose (Material 3)**, **Hilt**, **Room v3**, **Preferences DataStore**, **CameraX**, **WorkManager**, **UsageStatsManager**, **DeviceAdminReceiver**, and **BiometricPrompt**.
+PhoneShield is a native, privacy-first Android **Endpoint Detection & Response (EDR)**, **Screen Time**, anti-theft, and consented intruder-vault platform built with **Kotlin**, **Jetpack Compose (Material 3)**, **Hilt**, **Room v4**, **Preferences DataStore**, **CameraX**, **WorkManager**, **UsageStatsManager**, **DeviceAdminReceiver**, and **BiometricPrompt**.
 
-It captures supported Android screen and unlock lifecycle broadcasts (`ACTION_USER_PRESENT`), evaluates OS-compliant front-camera unlock capture via `UnlockMonitoringCoordinator`, logs `DeviceAdminReceiver` authentication callbacks where Android permits, aggregates foreground app usage, persists an app-private intruder photo vault under explicit user consent, and generates multi-period security reports—without remote servers, hidden bypasses, or fabricated events.
+It captures supported Android screen and unlock lifecycle broadcasts (`ACTION_USER_PRESENT`), evaluates OS-compliant front-camera unlock capture via `UnlockMonitoringCoordinator`, logs `DeviceAdminReceiver` authentication callbacks where Android permits, monitors real-time network/ADB/charger state, audits device integrity and sideloaded/high-risk apps, computes per-day **Screen Time** analytics, provides an **Anti-Theft Siren & Torch Strobe**, archives manual and daily auto **Audit Snapshots**, exports forensic CSV & EDR bundles, and ships with a searchable **In-App User Manual**—without remote servers, hidden bypasses, or fabricated events.
 
 ---
 
@@ -59,17 +59,18 @@ It captures supported Android screen and unlock lifecycle broadcasts (`ACTION_US
 
 ## Table of Contents
 
-1. [Core Capabilities](#1-core-capabilities)
-2. [Enterprise System Architecture](#2-enterprise-system-architecture)
+1. [User Manual (How to Use PhoneShield)](USER_MANUAL.md)
+2. [Core Capabilities](#1-core-capabilities)
+3. [Enterprise System Architecture](#2-enterprise-system-architecture)
    - [Layered Clean Architecture & OS Integration Diagram](#layered-clean-architecture--os-integration-diagram)
    - [Unlock Detection & Consented CameraX Capture Sequence](#unlock-detection--consented-camerax-capture-sequence)
-   - [Room v3 Entity-Relationship Model](#room-v3-entity-relationship-model)
-3. [Technology Stack & Verified Versions](#3-technology-stack--verified-versions)
-4. [Repository & Package Structure](#4-repository--package-structure)
-5. [Persistence, Security & Data Lifecycle](#5-persistence-security--data-lifecycle)
-6. [Permissions & Android OS Boundaries](#6-permissions--android-os-boundaries)
-7. [Build, Testing & Release Engineering](#7-build-testing--release-engineering)
-8. [Google Play Compliance Checklist](#8-google-play-compliance-checklist)
+   - [Room v4 Entity-Relationship Model](#room-v4-entity-relationship-model)
+4. [Technology Stack & Verified Versions](#3-technology-stack--verified-versions)
+5. [Repository & Package Structure](#4-repository--package-structure)
+6. [Persistence, Security & Data Lifecycle](#5-persistence-security--data-lifecycle)
+7. [Permissions & Android OS Boundaries](#6-permissions--android-os-boundaries)
+8. [Build, Testing & Release Engineering](#7-build-testing--release-engineering)
+9. [Google Play Compliance Checklist](#8-google-play-compliance-checklist)
 
 ---
 
@@ -77,15 +78,16 @@ It captures supported Android screen and unlock lifecycle broadcasts (`ACTION_US
 
 | Domain | Functional Scope | Backing Android / Jetpack Mechanism |
 | :--- | :--- | :--- |
-| **Security Dashboard** | Live monitoring status & duration timer, total device events, failed auth count, successful unlocks, intruder photo count, last suspicious event, module readiness cards, recent timeline, and daily app usage summary | `DashboardViewModel`, `ObserveDashboardOverviewUseCase`, Room `Flow`, ticker coroutine |
-| **Device Event Monitoring** | `SCREEN_ON`, `SCREEN_OFF`, `DEVICE_UNLOCK` (`ACTION_USER_PRESENT` only—never `SCREEN_ON`), `MONITORING_STARTED`, `MONITORING_STOPPED`, and reboot reconciliation with `1200 ms` debounce deduplication | `PhoneShieldMonitoringService` (`specialUse\|camera` FGS), `ScreenAndUnlockReceiver`, `BootCompletedReceiver` |
-| **OS-Compliant Unlock Capture** | Evaluates unlock photo monitoring toggle, explicit consent, front camera hardware (`DEFAULT_FRONT_CAMERA`, rear fallback disabled), `CAMERA` permission, unlocked keyguard, FGS camera eligibility, and configurable cooldown (`15s`–`5m`); logs `CAPTURED`, `PHOTO_UNAVAILABLE`, `SKIPPED`, or `FAILED` transparently | `UnlockMonitoringCoordinator`, `CameraXUnlockPhotoCapturer`, `AndroidUnlockCaptureEnvironment` |
-| **Failed Auth Detection** | Supported failed & succeeded authentication callbacks, consecutive failed attempt tracking, configurable alert threshold (`3` / `5` / `10`), activation/deactivation UI, and transparent Android API limitation disclosures | `PhoneShieldDeviceAdminReceiver` (`watch-login` policy in `device_admin_policies.xml`) |
-| **Consented Intruder Vault** | Manual foreground CameraX capture & unlock vault inspection with `All Records`, `Captured Photos`, and `Photo Unavailable` filters; app-private image storage, edge-to-edge full-screen photo viewer, mark-reviewed, and single/bulk delete | `CameraXCaptureDialog`, `IntruderGalleryScreen`, `EdgeToEdgeFullScreenDialog`, `IntruderImageStorage`, `SecurityRepositoryImpl` |
-| **App Usage Analytics** | Daily & weekly foreground app usage summaries with resolved app labels, launcher icons, duration, and last-used timestamp; graceful prompt when Usage Access is not granted | `UsageStatsReader` (`UsageStatsManager`), `PackageManager`, `AppUsageRecordEntity` |
-| **Activity History** | Full 8-event-type timeline, real-time search, date-range filters, event-type chips, newest/oldest sort, and Event Detail inspection showing `DETECTED` / `INFERRED` / `UNAVAILABLE`, `captureStatus`, `captureFailureReason`, and linked photo preview | `ActivityHistoryViewModel`, `ObserveActivityHistoryUseCase`, `SecurityEventDao` |
-| **Reports & Trends** | Daily (1d), Weekly (7d), and Monthly (30d) analytics with Compose `Canvas` breakdown & trend charts and persisted audit snapshots | `ReportsViewModel`, `ObserveReportsUseCase`, `SecurityCharts`, `SecurityReportEntity` |
-| **Governance, Adaptive UI & App Lock** | `BiometricPrompt` gate (auto-relocks on background), Light / Dark Navy / System themes, high-contrast alerts, `7`/`30`/`90`-day retention cleanup, full wipe, and edge-to-edge `Compact`/`Medium`/`Expanded` (`NavigationBar` / `NavigationRail`) layouts | `BiometricLockHelper`, `DataRetentionWorker` (`WorkManager`), `SecurityPreferencesDataSource`, `PhoneShieldNavHost` |
+| **Security Dashboard** | Live monitoring status & duration timer, `0–100` Security Posture Audit, KPI tiles, suspicious alert banner, module readiness cards, EDR quick card, recent timeline, and **Today's Screen Time** summary | `DashboardViewModel`, `ObserveDashboardOverviewUseCase`, `DashboardScreenTimeCard`, Room `Flow` |
+| **Endpoint Detection & Response (EDR)** | Weighted `0–100` EDR Risk Score, Root/Bootloader/ADB/Encryption/Patch audit, Private DNS & VPN network shield, live network/ADB/charger event sensors, launcher-scoped app risk audit with Trust allowlist, and Forensic Bundle export | `EndpointEdrScanner`, `EdrViewModel`, `EdrConsoleScreen`, `PhoneShieldMonitoringService`, `ConnectivityManager` |
+| **Screen Time & App Usage** | Per-day `UsageStatsManager` session computation (`queryEvents` + aggregate fallback), Today's Screen Time multi-segment share bar, 7-day daily Screen Time chart, daily average, and top app leaderboard | `UsageStatsReader`, `ScreenTimeComponents`, `PeriodScreenTimeCard`, `AppUsageRecordEntity` |
+| **Device Event & Anti-Theft Defense** | `SCREEN_ON`, `SCREEN_OFF`, `DEVICE_UNLOCK` (`ACTION_USER_PRESENT` only), `POWER_CONNECTED/DISCONNECTED` (Charger Unplug Guard), **Anti-Theft Siren & Torch Strobe**, and reboot reconciliation with `1200 ms` debounce | `PhoneShieldMonitoringService`, `ScreenAndUnlockReceiver`, `AntiTheftAlarmManager`, `BootCompletedReceiver` |
+| **OS-Compliant Unlock Capture** | Evaluates unlock photo monitoring toggle, explicit consent, front camera hardware (`DEFAULT_FRONT_CAMERA`, rear fallback disabled), `CAMERA` permission, unlocked keyguard, FGS camera eligibility, and cooldown (`15s`–`5m`) | `UnlockMonitoringCoordinator`, `CameraXUnlockPhotoCapturer`, `AndroidUnlockCaptureEnvironment` |
+| **Failed Auth Detection** | Supported failed & succeeded authentication callbacks, consecutive failed attempt tracking, configurable alert threshold (`3` / `5` / `10`) with optional Auto-Siren trigger, and activation/deactivation UI | `PhoneShieldDeviceAdminReceiver` (`watch-login` policy in `device_admin_policies.xml`) |
+| **Consented Intruder Vault** | Manual foreground CameraX capture & unlock vault inspection with `All Records`, `Captured Photos`, and `Photo Unavailable` filters; app-private image storage, full-screen photo viewer, mark-reviewed, and single/bulk delete | `CameraXCaptureDialog`, `IntruderGalleryScreen`, `EdgeToEdgeFullScreenDialog`, `IntruderImageStorage` |
+| **Activity History & CSV Export** | Full 8-event-type timeline, real-time search, date-range filters, event-type chips, newest/oldest sort, Event Detail inspection, and `FileProvider`-backed **CSV Export** | `ActivityHistoryViewModel`, `ObserveActivityHistoryUseCase`, `ActivityCsvExporter`, `SecurityEventDao` |
+| **Reports, Trends & Audit Snapshots** | Daily (1d), Weekly (7d), and Monthly (30d) Screen Time + Unlock/Failed Auth `Canvas` charts, manual **Save Audit Snapshot**, and automatic **Daily Auto Audit** archival | `ReportsViewModel`, `ObserveReportsUseCase`, `SecurityCharts`, `SecurityReportEntity` |
+| **In-App User Manual & Governance** | Searchable, topic-filtered **User Manual** inside the app (`?` top-bar button & Settings), `BiometricPrompt` gate, Light / Dark Navy / System themes, high-contrast toggle, `7`/`30`/`90`-day retention, and `Compact`/`Medium`/`Expanded` layouts | `UserManualScreen`, `BiometricLockHelper`, `DataRetentionWorker`, `PhoneShieldNavHost` |
 
 ---
 
@@ -225,7 +227,7 @@ sequenceDiagram
     DB-->>UI: Dashboard, Activity History & Intruder Vault Flows update immediately
 ```
 
-### Room v3 Entity-Relationship Model
+### Room v4 Entity-Relationship Model
 
 ```mermaid
 erDiagram
@@ -318,10 +320,11 @@ All dependencies are centrally managed in [`gradle/libs.versions.toml`](gradle/l
 
 ```text
 .github/workflows/android-ci.yml                 # GitHub Actions CI/CD (Build, Lint, Tests & Signed Release)
+USER_MANUAL.md                                   # Complete GitHub User Manual & EDR Operations Guide
 docs/screenshots/                                # README UI preview assets (excluded from APK)
 app/src/
 ├── main/
-│   ├── AndroidManifest.xml                      # specialUse|camera FGS, DeviceAdmin, BootReceiver
+│   ├── AndroidManifest.xml                      # specialUse|camera FGS, DeviceAdmin, BootReceiver, Launcher Queries
 │   ├── java/
 │   │   ├── com/example/
 │   │   │   └── MainActivity.kt                  # FragmentActivity host + enableEdgeToEdge()
@@ -329,14 +332,16 @@ app/src/
 │   │       ├── PhoneShieldApp.kt                # @HiltAndroidApp + HiltWorkerFactory + Retention schedule
 │   │       ├── core/
 │   │       │   ├── camera/UnlockPhotoCaptureManager.kt   # UnlockMonitoringCoordinator + CameraX capturer
+│   │       │   ├── edr/EndpointEdrScanner.kt             # Device integrity, Network/DNS, Launcher App Risk Audit
+│   │       │   ├── export/ActivityCsvExporter.kt         # FileProvider CSV activity export
 │   │       │   ├── notification/PhoneShieldNotificationManager.kt
-│   │       │   ├── security/{BiometricLockHelper,PermissionStatusChecker}.kt
+│   │       │   ├── security/{AntiTheftAlarmManager,BiometricLockHelper,PermissionStatusChecker}.kt
 │   │       │   ├── storage/IntruderImageStorage.kt
-│   │       │   ├── usage/UsageStatsReader.kt
+│   │       │   ├── usage/UsageStatsReader.kt             # Per-day Screen Time & UsageStatsManager reader
 │   │       │   └── work/DataRetentionWorker.kt
 │   │       ├── data/
 │   │       │   ├── local/
-│   │       │   │   ├── PhoneShieldDatabase.kt   # Room v3 + MIGRATION_1_2 + MIGRATION_2_3
+│   │       │   │   ├── PhoneShieldDatabase.kt   # Room v4 + MIGRATION_1_2 + MIGRATION_2_3 + MIGRATION_3_4
 │   │       │   │   ├── SecurityTypeConverters.kt
 │   │       │   │   ├── dao/{AppUsageRecord,IntruderPhoto,MonitoringConfiguration,SecurityEvent,SecurityReport}Dao.kt
 │   │       │   │   ├── entity/{AppUsageRecord,IntruderPhoto,MonitoringConfiguration,SecurityEvent,SecurityReport}Entity.kt
@@ -345,18 +350,20 @@ app/src/
 │   │       │   └── repository/{PreferencesRepositoryImpl,SecurityRepositoryImpl}.kt
 │   │       ├── di/{DataStoreModule,DatabaseModule,RepositoryModule}.kt
 │   │       ├── domain/
-│   │       │   ├── model/SecurityModels.kt
+│   │       │   ├── model/{EdrModels,SecurityModels}.kt
 │   │       │   ├── repository/{PreferencesRepository,SecurityRepository}.kt
 │   │       │   └── usecase/{ObserveDashboardOverviewUseCase,SecurityUseCases}.kt
 │   │       ├── receiver/{BootCompletedReceiver,PhoneShieldDeviceAdminReceiver,ScreenAndUnlockReceiver}.kt
 │   │       ├── service/{MonitoringController,PhoneShieldMonitoringService}.kt
 │   │       └── ui/
-│   │           ├── components/                  # Hero cards, EdgeToEdgeFullScreenDialog, Canvas charts, dialogs
+│   │           ├── components/                  # Hero cards, ScreenTimeComponents, Canvas charts, dialogs
 │   │           ├── navigation/{MainViewModel,PhoneShieldDestination,PhoneShieldNavHost}.kt
 │   │           ├── screens/
 │   │           │   ├── dashboard/{DashboardScreen,DashboardViewModel}.kt
+│   │           │   ├── edr/{EdrConsoleComponents,EdrConsoleScreen,EdrViewModel}.kt
 │   │           │   ├── history/{ActivityHistoryScreen,ActivityHistoryViewModel}.kt
 │   │           │   ├── gallery/{IntruderGalleryScreen,IntruderGalleryViewModel,CameraXCaptureDialog}.kt
+│   │           │   ├── manual/UserManualScreen.kt
 │   │           │   ├── reports/{ReportsScreen,ReportsViewModel}.kt
 │   │           │   └── settings/{SettingsScreen,SettingsViewModel}.kt
 │   │           └── theme/{Color,Shape,Theme,Type}.kt
@@ -365,8 +372,9 @@ app/src/
 │       ├── font/                                # space_grotesk.ttf, inter.ttf, jetbrains_mono.ttf
 │       ├── mipmap-*/                            # Custom adaptive & round PhoneShield launcher icons
 │       ├── values/strings.xml                   # Externalized UI strings
-│       └── xml/{backup_rules,data_extraction_rules,device_admin_policies}.xml
+│       └── xml/{backup_rules,data_extraction_rules,device_admin_policies,file_paths}.xml
 └── test/java/com/padmakar/phonesehield/
+    ├── EdrScoringAndModelUnitTest.kt
     ├── EventMonitoringUnitTest.kt
     ├── SecurityRepositoryAndUseCasesTest.kt
     ├── UnlockMonitoringCoordinatorTest.kt
@@ -381,7 +389,7 @@ app/src/
 - **Zero Cloud Transmission**: PhoneShield uses no remote analytics, telemetry, or cloud sync backends. All data remains strictly local on the device.
 - **Backup Hardening**: `android:allowBackup="false"` is configured in [`AndroidManifest.xml`](app/src/main/AndroidManifest.xml), and both [`backup_rules.xml`](app/src/main/res/xml/backup_rules.xml) and [`data_extraction_rules.xml`](app/src/main/res/xml/data_extraction_rules.xml) explicitly exclude `intruder_vault/` and `phoneshield_security.db` from cloud backups and device transfers.
 - **Transactional Integrity**: Intruder capture linking (`recordIntruderPhotoWithEvent`), retention cleanup (`enforceRetentionCleanup`), and full app wipes (`clearAllAppData`) execute inside Room `withTransaction` blocks paired with `IntruderImageStorage` file cleanup.
-- **Non-Destructive Schema Evolution**: Database schema migrations (`MIGRATION_1_2` and `MIGRATION_2_3`) preserve existing security logs, configuration, and vault associations across upgrades.
+- **Non-Destructive Schema Evolution**: Database schema migrations (`MIGRATION_1_2`, `MIGRATION_2_3`, and `MIGRATION_3_4`) preserve existing security logs, configuration, audit snapshots, and vault associations across upgrades.
 - **Automated Retention**: `DataRetentionWorker` schedules a 24-hour `PeriodicWorkRequest` via `WorkManager` to purge events, usage buckets, and vault image files older than the configured retention window (`7`, `30`, or `90` days).
 - **Biometric App Lock**: When enabled, `MainViewModel` locks the UI shell on cold launch and whenever `MainActivity` moves to the background (`onStop`), requiring `BiometricPrompt` authentication (`BIOMETRIC_WEAK or DEVICE_CREDENTIAL`) before rendering sensitive logs or vault photos.
 
