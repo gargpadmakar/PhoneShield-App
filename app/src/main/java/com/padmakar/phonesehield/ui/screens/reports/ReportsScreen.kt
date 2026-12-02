@@ -1,5 +1,7 @@
 package com.padmakar.phonesehield.ui.screens.reports
 
+import android.content.Intent
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -13,19 +15,24 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Addchart
 import androidx.compose.material.icons.filled.Assessment
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.QueryStats
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.SegmentedButton
@@ -33,8 +40,11 @@ import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -54,12 +64,13 @@ import com.padmakar.phonesehield.domain.model.SecurityReportSnapshot
 import com.padmakar.phonesehield.ui.components.AppUsageRecordRow
 import com.padmakar.phonesehield.ui.components.BadgeTone
 import com.padmakar.phonesehield.ui.components.BarDatum
+import com.padmakar.phonesehield.ui.components.ConfirmClearDialog
 import com.padmakar.phonesehield.ui.components.EmptySecurityState
 import com.padmakar.phonesehield.ui.components.SecurityBreakdownBarChart
 import com.padmakar.phonesehield.ui.components.SecurityTrendChart
 import com.padmakar.phonesehield.ui.components.StatusBadge
-import com.padmakar.phonesehield.ui.components.formatSecurityTimestamp
 import com.padmakar.phonesehield.ui.theme.LocalSecurityColors
+import kotlinx.coroutines.delay
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
@@ -72,6 +83,23 @@ fun ReportsScreen(
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val securityColors = LocalSecurityColors.current
     val fontScale = LocalDensity.current.fontScale
+    var pendingDeleteSnapshot by remember { mutableStateOf<SecurityReportSnapshot?>(null) }
+
+    val shareSnapshot: (SecurityReportSnapshot) -> Unit = { snapshot ->
+        val shareIntent = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_SUBJECT, "PhoneShield Audit: ${snapshot.title}")
+            putExtra(Intent.EXTRA_TEXT, viewModel.formatShareableAuditText(snapshot))
+        }
+        context.startActivity(Intent.createChooser(shareIntent, "Share Audit Snapshot"))
+    }
+
+    LaunchedEffect(uiState.statusMessage) {
+        if (uiState.statusMessage != null) {
+            delay(4_000L)
+            viewModel.dismissStatusMessage()
+        }
+    }
 
     LifecycleResumeEffect(Unit) {
         viewModel.refreshUsageStats()
@@ -296,11 +324,79 @@ fun ReportsScreen(
             }
 
             item(key = "snapshots_header") {
-                Text(
-                    text = "Saved Audit Snapshots",
-                    style = MaterialTheme.typography.titleLarge,
-                    color = MaterialTheme.colorScheme.onBackground,
-                )
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = "Saved Audit Snapshots (${overview.snapshots.size})",
+                        style = MaterialTheme.typography.titleLarge,
+                        color = MaterialTheme.colorScheme.onBackground,
+                        modifier = Modifier
+                            .align(Alignment.CenterVertically)
+                            .padding(end = 8.dp),
+                    )
+                    FilledTonalButton(
+                        onClick = { viewModel.saveReportSnapshot() },
+                        enabled = !uiState.isSaving,
+                        modifier = Modifier.testTag("snapshots_quick_save_button"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Addchart,
+                            contentDescription = null,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(modifier = Modifier.size(6.dp))
+                        Text("Save ${uiState.selectedPeriod.label}")
+                    }
+                }
+            }
+
+            if (uiState.statusMessage != null) {
+                item(key = "reports_status_banner") {
+                    AnimatedVisibility(visible = uiState.statusMessage != null) {
+                        Card(
+                            shape = MaterialTheme.shapes.medium,
+                            colors = CardDefaults.cardColors(containerColor = securityColors.statusGreenContainer),
+                            border = BorderStroke(1.dp, securityColors.statusGreen.copy(alpha = 0.45f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("reports_status_banner"),
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.CheckCircle,
+                                    contentDescription = null,
+                                    tint = securityColors.statusGreen,
+                                )
+                                Text(
+                                    text = uiState.statusMessage.orEmpty(),
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.weight(1f),
+                                )
+                                IconButton(
+                                    onClick = viewModel::dismissStatusMessage,
+                                    modifier = Modifier.size(32.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Close,
+                                        contentDescription = "Dismiss notification",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(18.dp),
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
             }
 
             if (overview.snapshots.isEmpty()) {
@@ -311,6 +407,10 @@ fun ReportsScreen(
                         icon = Icons.Filled.Assessment,
                         badgeLabel = "0 Snapshots Archived",
                         testTag = "reports_empty_state",
+                        actionLabel = stringResource(R.string.reports_generate_snapshot),
+                        onAction = { viewModel.saveReportSnapshot() },
+                        actionEnabled = !uiState.isSaving,
+                        actionTestTag = "reports_empty_save_snapshot_button",
                     )
                 }
             } else if (isTwoColCards) {
@@ -326,6 +426,9 @@ fun ReportsScreen(
                         pair.forEach { snapshot ->
                             SnapshotRowCard(
                                 snapshot = snapshot,
+                                onOpenDetails = { viewModel.openSnapshotDetails(snapshot) },
+                                onShare = { shareSnapshot(snapshot) },
+                                onDelete = { pendingDeleteSnapshot = snapshot },
                                 modifier = Modifier.weight(1f),
                             )
                         }
@@ -339,10 +442,38 @@ fun ReportsScreen(
                     items = overview.snapshots,
                     key = { "snap_${it.id}" },
                 ) { snapshot ->
-                    SnapshotRowCard(snapshot = snapshot)
+                    SnapshotRowCard(
+                        snapshot = snapshot,
+                        onOpenDetails = { viewModel.openSnapshotDetails(snapshot) },
+                        onShare = { shareSnapshot(snapshot) },
+                        onDelete = { pendingDeleteSnapshot = snapshot },
+                    )
                 }
             }
         }
+    }
+
+    val detailSnapshot = uiState.selectedSnapshot
+    if (detailSnapshot != null) {
+        SnapshotDetailDialog(
+            snapshot = detailSnapshot,
+            onDismiss = viewModel::closeSnapshotDetails,
+            onShare = { shareSnapshot(detailSnapshot) },
+            onDeleteConfirmed = { viewModel.deleteSnapshot(detailSnapshot.id) },
+        )
+    }
+
+    val deleteTarget = pendingDeleteSnapshot
+    if (deleteTarget != null) {
+        ConfirmClearDialog(
+            title = "Delete Audit Snapshot",
+            message = "Remove \"${deleteTarget.title}\" from your saved audit archive? Raw activity events and intruder photos will remain untouched.",
+            onConfirm = {
+                pendingDeleteSnapshot = null
+                viewModel.deleteSnapshot(deleteTarget.id)
+            },
+            onDismiss = { pendingDeleteSnapshot = null },
+        )
     }
 }
 
@@ -459,62 +590,6 @@ private fun TrendReportCard(
                 color = MaterialTheme.colorScheme.onSurface,
             )
             SecurityTrendChart(points = dailyTrends)
-        }
-    }
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun SnapshotRowCard(
-    snapshot: SecurityReportSnapshot,
-    modifier: Modifier = Modifier,
-) {
-    val securityColors = LocalSecurityColors.current
-    val hasRisk = snapshot.suspiciousEventsCount > 0 || snapshot.intruderCapturesCount > 0
-
-    Card(
-        shape = MaterialTheme.shapes.medium,
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
-        border = BorderStroke(1.dp, securityColors.cardBorder),
-        modifier = modifier
-            .fillMaxWidth()
-            .testTag("snapshot_card_${snapshot.id}"),
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            FlowRow(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                Text(
-                    text = snapshot.title,
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.padding(end = 8.dp),
-                )
-                StatusBadge(
-                    label = snapshot.postureLabel,
-                    tone = if (hasRisk) BadgeTone.DANGER else BadgeTone.SUCCESS,
-                    showDot = false,
-                )
-            }
-
-            Text(
-                text = "${snapshot.totalEventsCount} events • ${snapshot.suspiciousEventsCount} suspicious • ${snapshot.intruderCapturesCount} photos",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-
-            Text(
-                text = "Generated ${formatSecurityTimestamp(snapshot.generatedAtMillis)}",
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
         }
     }
 }

@@ -83,6 +83,12 @@ interface SecurityEventDao {
     @Query("SELECT COUNT(*) FROM security_events")
     suspend fun getTotalEventsCount(): Int
 
+    @Query("SELECT COUNT(*) FROM security_events WHERE timestampMillis >= :sinceMillis")
+    suspend fun getTotalEventsCountSince(sinceMillis: Long): Int
+
+    @Query("SELECT COUNT(*) FROM security_events WHERE eventType = :eventType AND timestampMillis >= :sinceMillis")
+    suspend fun getCountByTypeSince(eventType: EventType, sinceMillis: Long): Int
+
     @Query(
         """
         SELECT COUNT(*) FROM security_events
@@ -91,6 +97,18 @@ interface SecurityEventDao {
         """
     )
     suspend fun getSuspiciousEventsCount(): Int
+
+    @Query(
+        """
+        SELECT COUNT(*) FROM security_events
+        WHERE timestampMillis >= :sinceMillis
+          AND (
+            eventType IN ('FAILED_AUTH', 'INTRUDER_CAPTURE')
+            OR severity IN ('HIGH', 'CRITICAL')
+          )
+        """
+    )
+    suspend fun getSuspiciousEventsCountSince(sinceMillis: Long): Int
 
     @Query(
         """

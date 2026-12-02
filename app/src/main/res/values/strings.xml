@@ -40,7 +40,7 @@
     <!-- Reports -->
     <string name="reports_generate_snapshot">Save Audit Snapshot</string>
     <string name="reports_empty_title">No Saved Audit Snapshots</string>
-    <string name="reports_empty_body">Live metrics above reflect your current Room database state. Save an audit snapshot to archive your current posture.</string>
+    <string name="reports_empty_body">No snapshots have been archived yet. Save an audit snapshot now for the selected period, or PhoneShield will archive a daily snapshot automatically when monitoring logs activity.</string>
 
     <!-- Settings -->
     <string name="settings_appearance_header">Appearance &amp; Theme</string>

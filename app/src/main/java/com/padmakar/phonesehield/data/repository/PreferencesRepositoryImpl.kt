@@ -42,5 +42,11 @@ class PreferencesRepositoryImpl @Inject constructor(
     override suspend fun setReportRetentionDays(days: Int) =
         dataSource.setReportRetentionDays(days)
 
+    override suspend fun setAutoSirenOnFailedAuth(enabled: Boolean) =
+        dataSource.setAutoSirenOnFailedAuth(enabled)
+
+    override suspend fun setChargerUnplugAlertEnabled(enabled: Boolean) =
+        dataSource.setChargerUnplugAlertEnabled(enabled)
+
     override suspend fun resetAllPreferences() = dataSource.resetAllPreferences()
 }

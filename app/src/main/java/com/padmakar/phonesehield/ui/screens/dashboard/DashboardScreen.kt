@@ -252,6 +252,21 @@ fun DashboardScreen(
                         }
                     }
 
+                    item(key = "posture_audit_card") {
+                        SecurityPostureCard(
+                            audit = overview.postureAudit,
+                            onActionClick = { checkId ->
+                                when (checkId) {
+                                    "screen_lock" -> runCatching {
+                                        context.startActivity(permissionHelper.createSecuritySettingsIntent())
+                                    }
+                                    "camera_guard", "vault_hygiene" -> onNavigateToGallery()
+                                    else -> Unit
+                                }
+                            },
+                        )
+                    }
+
                     item(key = "last_suspicious_card") {
                         val lastSuspicious = summary.lastSuspiciousEvent
                         Card(
@@ -302,6 +317,17 @@ fun DashboardScreen(
                                 }
                             }
                         }
+                    }
+
+                    item(key = "antitheft_quick_tools") {
+                        AntiTheftQuickToolsCard(
+                            isAlarmActive = state.isAlarmActive,
+                            alarmReason = state.alarmReason,
+                            isMonitoringActive = state.isServiceRunning,
+                            chargerUnplugAlertEnabled = overview.preferences.chargerUnplugAlertEnabled,
+                            onToggleAlarm = viewModel::toggleAlarm,
+                            onToggleChargerUnplug = viewModel::setChargerUnplugAlertEnabled,
+                        )
                     }
 
                     item(key = "app_usage_header") {

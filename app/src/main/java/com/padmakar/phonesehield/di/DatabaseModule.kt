@@ -31,6 +31,7 @@ object DatabaseModule {
         .addMigrations(
             PhoneShieldDatabase.MIGRATION_1_2,
             PhoneShieldDatabase.MIGRATION_2_3,
+            PhoneShieldDatabase.MIGRATION_3_4,
         )
         .build()
 

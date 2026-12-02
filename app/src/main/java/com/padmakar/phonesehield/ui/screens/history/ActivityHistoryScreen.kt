@@ -1,5 +1,6 @@
 package com.padmakar.phonesehield.ui.screens.history
 
+import android.content.Intent
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
@@ -23,6 +24,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.SwapVert
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
@@ -43,6 +45,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
@@ -71,6 +74,7 @@ fun ActivityHistoryScreen(
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val securityColors = LocalSecurityColors.current
+    val context = LocalContext.current
 
     uiState.selectedEvent?.let { event ->
         EventDetailDialog(
@@ -120,7 +124,9 @@ fun ActivityHistoryScreen(
                     )
 
                     EventType.entries.forEach { eventType ->
-                        val isSuspiciousChip = eventType == EventType.FAILED_AUTH || eventType == EventType.INTRUDER_CAPTURE
+                        val isSuspiciousChip = eventType == EventType.FAILED_AUTH ||
+                            eventType == EventType.INTRUDER_CAPTURE ||
+                            eventType == EventType.CHARGER_DISCONNECTED
                         FilterChip(
                             selected = uiState.selectedEventType == eventType,
                             onClick = {
@@ -149,6 +155,19 @@ fun ActivityHistoryScreen(
                 .fillMaxSize()
                 .testTag("activity_history_screen"),
         ) {
+            val launchCsvExport = {
+                val csvText = viewModel.buildCsvExportText()
+                val shareIntent = Intent(Intent.ACTION_SEND).apply {
+                    type = "text/csv"
+                    putExtra(Intent.EXTRA_SUBJECT, "PhoneShield Security Activity Export")
+                    putExtra(Intent.EXTRA_TEXT, csvText)
+                }
+                runCatching {
+                    context.startActivity(Intent.createChooser(shareIntent, "Export Activity Log (CSV)"))
+                }
+                Unit
+            }
+
             if (stackSearchAndSort) {
                 Column(
                     modifier = Modifier
@@ -161,18 +180,33 @@ fun ActivityHistoryScreen(
                         onQueryChange = viewModel::updateSearchQuery,
                         modifier = Modifier.fillMaxWidth(),
                     )
-                    OutlinedButton(
-                        onClick = viewModel::toggleSortOrder,
-                        modifier = Modifier
-                            .align(Alignment.End)
-                            .testTag("history_sort_button"),
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End),
                     ) {
-                        Icon(
-                            imageVector = Icons.Filled.SwapVert,
-                            contentDescription = "Sort order",
-                            modifier = Modifier.padding(end = 4.dp),
-                        )
-                        Text(uiState.sortOrder.label)
+                        OutlinedButton(
+                            onClick = launchCsvExport,
+                            enabled = uiState.events.isNotEmpty(),
+                            modifier = Modifier.testTag("history_export_csv_button"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Share,
+                                contentDescription = "Export CSV",
+                                modifier = Modifier.padding(end = 4.dp),
+                            )
+                            Text("CSV")
+                        }
+                        OutlinedButton(
+                            onClick = viewModel::toggleSortOrder,
+                            modifier = Modifier.testTag("history_sort_button"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.SwapVert,
+                                contentDescription = "Sort order",
+                                modifier = Modifier.padding(end = 4.dp),
+                            )
+                            Text(uiState.sortOrder.label)
+                        }
                     }
                 }
             } else {
@@ -188,6 +222,18 @@ fun ActivityHistoryScreen(
                         onQueryChange = viewModel::updateSearchQuery,
                         modifier = Modifier.weight(1f),
                     )
+                    OutlinedButton(
+                        onClick = launchCsvExport,
+                        enabled = uiState.events.isNotEmpty(),
+                        modifier = Modifier.testTag("history_export_csv_button"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Share,
+                            contentDescription = "Export CSV",
+                            modifier = Modifier.padding(end = 4.dp),
+                        )
+                        Text("CSV")
+                    }
                     OutlinedButton(
                         onClick = viewModel::toggleSortOrder,
                         modifier = Modifier.testTag("history_sort_button"),

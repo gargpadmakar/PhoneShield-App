@@ -6,7 +6,10 @@ import com.padmakar.phonesehield.domain.model.ModuleReadinessState
 import com.padmakar.phonesehield.domain.model.MonitoringConfiguration
 import com.padmakar.phonesehield.domain.model.PermissionReadinessSnapshot
 import com.padmakar.phonesehield.domain.model.ProtectionModuleStatus
+import com.padmakar.phonesehield.domain.model.SecurityCheckItem
+import com.padmakar.phonesehield.domain.model.SecurityCheckStatus
 import com.padmakar.phonesehield.domain.model.SecurityEvent
+import com.padmakar.phonesehield.domain.model.SecurityPostureAudit
 import com.padmakar.phonesehield.domain.model.SecurityPreferences
 import com.padmakar.phonesehield.domain.model.SecuritySummary
 import com.padmakar.phonesehield.domain.repository.PreferencesRepository
@@ -27,6 +30,7 @@ data class DashboardOverview(
     val permissions: PermissionReadinessSnapshot,
     val isCameraFgsActive: Boolean = false,
     val cameraAvailability: CameraMonitoringAvailability = CameraMonitoringAvailability.OPTED_OUT,
+    val postureAudit: SecurityPostureAudit = SecurityPostureAudit(),
 )
 
 class ObserveDashboardOverviewUseCase @Inject constructor(
@@ -181,6 +185,99 @@ class ObserveDashboardOverviewUseCase @Inject constructor(
                 ),
             )
 
+            val checks = listOf(
+                SecurityCheckItem(
+                    id = "screen_lock",
+                    title = "Device Screen Lock",
+                    detail = if (permissions.isDeviceSecure) {
+                        "PIN, pattern, or password lockscreen is active"
+                    } else {
+                        "Set a lockscreen PIN/password so Android can protect unlocks"
+                    },
+                    pointsAwarded = if (permissions.isDeviceSecure) 25 else 0,
+                    maxPoints = 25,
+                    status = if (permissions.isDeviceSecure) SecurityCheckStatus.PASS else SecurityCheckStatus.ACTION_REQUIRED,
+                    actionLabel = if (permissions.isDeviceSecure) null else "Lock Settings",
+                ),
+                SecurityCheckItem(
+                    id = "biometric",
+                    title = "Biometric / Credential Gate",
+                    detail = if (permissions.isBiometricAvailable) {
+                        "Biometric or device credential authentication ready"
+                    } else {
+                        "No enrolled biometric or strong credential detected"
+                    },
+                    pointsAwarded = if (permissions.isBiometricAvailable) 15 else 0,
+                    maxPoints = 15,
+                    status = if (permissions.isBiometricAvailable) SecurityCheckStatus.PASS else SecurityCheckStatus.RECOMMENDED,
+                ),
+                SecurityCheckItem(
+                    id = "monitoring",
+                    title = "Foreground Event Monitor",
+                    detail = if (config.isMonitoringEnabled) {
+                        "Actively listening for screen, unlock, and power events"
+                    } else {
+                        "Start monitoring above to capture live device events"
+                    },
+                    pointsAwarded = if (config.isMonitoringEnabled) 20 else 0,
+                    maxPoints = 20,
+                    status = if (config.isMonitoringEnabled) SecurityCheckStatus.PASS else SecurityCheckStatus.ACTION_REQUIRED,
+                ),
+                SecurityCheckItem(
+                    id = "device_admin",
+                    title = "Failed-Unlock Watch Policy",
+                    detail = if (permissions.isDeviceAdminActive) {
+                        "Device Admin active for failed password callbacks"
+                    } else {
+                        "Activate Device Admin in Settings to monitor wrong PINs"
+                    },
+                    pointsAwarded = if (permissions.isDeviceAdminActive) 15 else 0,
+                    maxPoints = 15,
+                    status = if (permissions.isDeviceAdminActive) SecurityCheckStatus.PASS else SecurityCheckStatus.RECOMMENDED,
+                ),
+                SecurityCheckItem(
+                    id = "camera_guard",
+                    title = "Front-Camera Unlock Guard",
+                    detail = if (cameraAvailability == CameraMonitoringAvailability.READY_FOREGROUND_SERVICE) {
+                        "Camera FGS armed for unlock photo verification"
+                    } else {
+                        cameraAvailability.label
+                    },
+                    pointsAwarded = if (cameraAvailability == CameraMonitoringAvailability.READY_FOREGROUND_SERVICE) 15 else 0,
+                    maxPoints = 15,
+                    status = if (cameraAvailability == CameraMonitoringAvailability.READY_FOREGROUND_SERVICE) {
+                        SecurityCheckStatus.PASS
+                    } else {
+                        SecurityCheckStatus.RECOMMENDED
+                    },
+                    actionLabel = if (cameraAvailability == CameraMonitoringAvailability.READY_FOREGROUND_SERVICE) {
+                        null
+                    } else {
+                        "Open Vault"
+                    },
+                ),
+                SecurityCheckItem(
+                    id = "vault_hygiene",
+                    title = "Unreviewed Capture Hygiene",
+                    detail = if (summary.unreviewedPhotoCount == 0) {
+                        "No pending unreviewed intruder captures"
+                    } else {
+                        "${summary.unreviewedPhotoCount} unreviewed photo(s) awaiting inspection"
+                    },
+                    pointsAwarded = if (summary.unreviewedPhotoCount == 0) 10 else 0,
+                    maxPoints = 10,
+                    status = if (summary.unreviewedPhotoCount == 0) SecurityCheckStatus.PASS else SecurityCheckStatus.ACTION_REQUIRED,
+                    actionLabel = if (summary.unreviewedPhotoCount == 0) null else "Review",
+                ),
+            )
+            val totalScore = checks.sumOf { it.pointsAwarded }.coerceIn(0, 100)
+            val gradeLabel = when {
+                totalScore >= 85 -> "Hardened"
+                totalScore >= 60 -> "Protected"
+                totalScore >= 35 -> "Basic"
+                else -> "Needs Attention"
+            }
+
             DashboardOverview(
                 summary = summary,
                 monitoringConfig = config,
@@ -191,6 +288,11 @@ class ObserveDashboardOverviewUseCase @Inject constructor(
                 permissions = permissions,
                 isCameraFgsActive = cameraFgsActive,
                 cameraAvailability = cameraAvailability,
+                postureAudit = SecurityPostureAudit(
+                    score = totalScore,
+                    gradeLabel = gradeLabel,
+                    checks = checks,
+                ),
             )
         }
     }

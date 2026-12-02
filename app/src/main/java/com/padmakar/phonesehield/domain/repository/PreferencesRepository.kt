@@ -27,5 +27,9 @@ interface PreferencesRepository {
 
     suspend fun setReportRetentionDays(days: Int)
 
+    suspend fun setAutoSirenOnFailedAuth(enabled: Boolean)
+
+    suspend fun setChargerUnplugAlertEnabled(enabled: Boolean)
+
     suspend fun resetAllPreferences()
 }

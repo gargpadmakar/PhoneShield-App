@@ -34,6 +34,7 @@ class ScreenAndUnlockReceiver(
             Intent.ACTION_SCREEN_ON -> EventType.SCREEN_ON
             Intent.ACTION_SCREEN_OFF -> EventType.SCREEN_OFF
             Intent.ACTION_USER_PRESENT -> EventType.DEVICE_UNLOCK
+            Intent.ACTION_POWER_DISCONNECTED -> EventType.CHARGER_DISCONNECTED
             else -> return
         }
         val now = System.currentTimeMillis()

@@ -78,7 +78,7 @@ fun ShieldStatusHeroCard(
             .fillMaxWidth()
             .testTag("shield_status_hero_card"),
         shape = MaterialTheme.shapes.large,
-        border = BorderStroke(1.dp, accentColor.copy(alpha = 0.45f)),
+        border = BorderStroke(1.dp, accentColor.copy(alpha = 0.34f)),
         colors = CardDefaults.cardColors(containerColor = securityColors.heroNavyStart),
         elevation = CardDefaults.cardElevation(defaultElevation = 4.dp),
     ) {
@@ -218,12 +218,21 @@ fun ShieldStatusHeroCard(
                         onClick = onToggleMonitoring,
                         colors = ButtonDefaults.buttonColors(
                             containerColor = if (isMonitoringActive) {
-                                securityColors.alertRed
+                                securityColors.alertRedContainer
                             } else {
                                 securityColors.statusGreen
                             },
-                            contentColor = securityColors.heroNavyStart,
+                            contentColor = if (isMonitoringActive) {
+                                securityColors.alertRed
+                            } else {
+                                securityColors.heroNavyStart
+                            },
                         ),
+                        border = if (isMonitoringActive) {
+                            BorderStroke(1.dp, securityColors.alertRed.copy(alpha = 0.42f))
+                        } else {
+                            null
+                        },
                         modifier = Modifier.testTag("toggle_monitoring_button"),
                     ) {
                         Icon(

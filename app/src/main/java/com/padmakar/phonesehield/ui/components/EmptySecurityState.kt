@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
@@ -38,6 +39,10 @@ fun EmptySecurityState(
     showArtwork: Boolean = false,
     badgeLabel: String? = null,
     testTag: String = "empty_security_state",
+    actionLabel: String? = null,
+    onAction: (() -> Unit)? = null,
+    actionEnabled: Boolean = true,
+    actionTestTag: String = "empty_state_action_button",
 ) {
     val securityColors = LocalSecurityColors.current
 
@@ -103,6 +108,16 @@ fun EmptySecurityState(
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 textAlign = TextAlign.Center,
             )
+
+            if (actionLabel != null && onAction != null) {
+                Button(
+                    onClick = onAction,
+                    enabled = actionEnabled,
+                    modifier = Modifier.testTag(actionTestTag),
+                ) {
+                    Text(text = actionLabel)
+                }
+            }
         }
     }
 }

@@ -352,6 +352,26 @@ fun SettingsScreen(
 
                 HorizontalDivider(color = securityColors.cardBorder)
 
+                SettingsSwitchRow(
+                    title = "Charger Unplug Guard",
+                    subtitle = "Log high-severity event, alert, and sound anti-theft siren if charger is unplugged during monitoring",
+                    checked = prefs.chargerUnplugAlertEnabled,
+                    onCheckedChange = viewModel::setChargerUnplugAlertEnabled,
+                    testTag = "switch_charger_unplug_guard",
+                )
+
+                HorizontalDivider(color = securityColors.cardBorder)
+
+                SettingsSwitchRow(
+                    title = "Auto-Siren on Failed Unlock Threshold",
+                    subtitle = "Sound anti-theft siren & flash strobe when Device Admin reaches the failed attempt threshold",
+                    checked = prefs.autoSirenOnFailedAuth,
+                    onCheckedChange = viewModel::setAutoSirenOnFailedAuth,
+                    testTag = "switch_auto_siren_failed_auth",
+                )
+
+                HorizontalDivider(color = securityColors.cardBorder)
+
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Text(
                         text = stringResource(R.string.settings_threshold_title),

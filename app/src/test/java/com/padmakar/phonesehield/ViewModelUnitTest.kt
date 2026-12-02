@@ -83,6 +83,11 @@ class ViewModelUnitTest {
         advanceUntilIdle()
         assertEquals(1, viewModel.uiState.value.events.size)
 
+        val csv = viewModel.buildCsvExportText()
+        assert(csv.contains("id,timestamp_utc,event_type,severity,detection_method"))
+        assert(csv.contains("FAILED_AUTH"))
+        assert(csv.contains("\"Failed Auth\""))
+
         viewModel.openEventDetails(id2)
         advanceUntilIdle()
         assertNotNull(viewModel.uiState.value.selectedEvent)
@@ -103,6 +108,8 @@ class ViewModelUnitTest {
         prefsRepo.setBiometricLockEnabled(true)
         prefsRepo.setUnlockPhotoMonitoringEnabled(true)
         prefsRepo.setCaptureCooldownSeconds(180)
+        prefsRepo.setChargerUnplugAlertEnabled(true)
+        prefsRepo.setAutoSirenOnFailedAuth(true)
 
         val updated = prefsRepo.observePreferences().first()
         assertEquals(ThemeMode.LIGHT, updated.themeMode)
@@ -111,6 +118,8 @@ class ViewModelUnitTest {
         assertEquals(true, updated.biometricLockEnabled)
         assertEquals(true, updated.unlockPhotoMonitoringEnabled)
         assertEquals(180, updated.captureCooldownSeconds)
+        assertEquals(true, updated.chargerUnplugAlertEnabled)
+        assertEquals(true, updated.autoSirenOnFailedAuth)
 
         prefsRepo.resetAllPreferences()
         val reset = prefsRepo.observePreferences().first()
@@ -120,6 +129,8 @@ class ViewModelUnitTest {
         assertEquals(false, reset.biometricLockEnabled)
         assertEquals(false, reset.unlockPhotoMonitoringEnabled)
         assertEquals(30, reset.captureCooldownSeconds)
+        assertEquals(false, reset.chargerUnplugAlertEnabled)
+        assertEquals(false, reset.autoSirenOnFailedAuth)
     }
 
     @Test

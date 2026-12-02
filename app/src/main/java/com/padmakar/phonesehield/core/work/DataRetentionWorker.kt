@@ -26,6 +26,7 @@ class DataRetentionWorker @AssistedInject constructor(
 ) : CoroutineWorker(appContext, workerParams) {
 
     override suspend fun doWork(): Result = runCatching {
+        securityRepository.ensureDailyAutoSnapshotIfEligible()
         val prefs = preferencesRepository.observePreferences().first()
         val retentionDays = prefs.reportRetentionDays.coerceIn(7, 365)
         val cutoffMillis = System.currentTimeMillis() - TimeUnit.DAYS.toMillis(retentionDays.toLong())

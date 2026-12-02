@@ -26,6 +26,8 @@ class SecurityPreferencesDataSource @Inject constructor(
         val CAPTURE_COOLDOWN_SECONDS = intPreferencesKey("capture_cooldown_seconds")
         val FAILED_UNLOCK_THRESHOLD = intPreferencesKey("failed_unlock_threshold")
         val REPORT_RETENTION_DAYS = intPreferencesKey("report_retention_days")
+        val AUTO_SIREN_ON_FAILED_AUTH = booleanPreferencesKey("auto_siren_on_failed_auth")
+        val CHARGER_UNPLUG_ALERT_ENABLED = booleanPreferencesKey("charger_unplug_alert_enabled")
     }
 
     val preferencesFlow: Flow<SecurityPreferences> = dataStore.data.map { prefs ->
@@ -42,6 +44,8 @@ class SecurityPreferencesDataSource @Inject constructor(
             captureCooldownSeconds = prefs[Keys.CAPTURE_COOLDOWN_SECONDS] ?: 30,
             failedUnlockThreshold = prefs[Keys.FAILED_UNLOCK_THRESHOLD] ?: 3,
             reportRetentionDays = prefs[Keys.REPORT_RETENTION_DAYS] ?: 30,
+            autoSirenOnFailedAuth = prefs[Keys.AUTO_SIREN_ON_FAILED_AUTH] ?: false,
+            chargerUnplugAlertEnabled = prefs[Keys.CHARGER_UNPLUG_ALERT_ENABLED] ?: false,
         )
     }
 
@@ -83,6 +87,14 @@ class SecurityPreferencesDataSource @Inject constructor(
 
     suspend fun setReportRetentionDays(days: Int) {
         dataStore.edit { it[Keys.REPORT_RETENTION_DAYS] = days.coerceIn(7, 365) }
+    }
+
+    suspend fun setAutoSirenOnFailedAuth(enabled: Boolean) {
+        dataStore.edit { it[Keys.AUTO_SIREN_ON_FAILED_AUTH] = enabled }
+    }
+
+    suspend fun setChargerUnplugAlertEnabled(enabled: Boolean) {
+        dataStore.edit { it[Keys.CHARGER_UNPLUG_ALERT_ENABLED] = enabled }
     }
 
     suspend fun resetAllPreferences() {

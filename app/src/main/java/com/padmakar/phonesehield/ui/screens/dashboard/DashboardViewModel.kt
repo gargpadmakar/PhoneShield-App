@@ -2,6 +2,7 @@ package com.padmakar.phonesehield.ui.screens.dashboard
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.padmakar.phonesehield.core.security.AntiTheftAlarmManager
 import com.padmakar.phonesehield.core.security.PermissionStatusChecker
 import com.padmakar.phonesehield.core.usage.UsageStatsReader
 import com.padmakar.phonesehield.domain.model.PermissionReadinessSnapshot
@@ -33,6 +34,8 @@ sealed interface DashboardUiState {
         val isServiceRunning: Boolean,
         val isCameraFgsActive: Boolean,
         val liveMonitoringDurationMillis: Long,
+        val isAlarmActive: Boolean = false,
+        val alarmReason: String? = null,
         val monitoringErrorMessage: String? = null,
     ) : DashboardUiState
 }
@@ -45,6 +48,7 @@ class DashboardViewModel @Inject constructor(
     private val permissionChecker: PermissionStatusChecker,
     private val usageStatsReader: UsageStatsReader,
     private val monitoringController: MonitoringController,
+    private val antiTheftAlarmManager: AntiTheftAlarmManager,
 ) : ViewModel() {
 
     private val permissionsFlow = MutableStateFlow(permissionChecker.getSnapshot())
@@ -57,29 +61,50 @@ class DashboardViewModel @Inject constructor(
         }
     }
 
+    private val alarmStateFlow = combine(
+        antiTheftAlarmManager.isAlarmActive,
+        antiTheftAlarmManager.activeReason,
+    ) { active, reason -> active to reason }
+
+    private val liveStatusFlow = combine(
+        monitoringController.isServiceRunning,
+        monitoringController.isCameraFgsActive,
+        tickerFlow,
+        errorMessageFlow,
+        alarmStateFlow,
+    ) { serviceRunning, cameraFgsActive, nowMillis, errorMsg, alarmPair ->
+        LiveStatusSnapshot(
+            serviceRunning = serviceRunning,
+            cameraFgsActive = cameraFgsActive,
+            nowMillis = nowMillis,
+            errorMsg = errorMsg,
+            isAlarmActive = alarmPair.first,
+            alarmReason = alarmPair.second,
+        )
+    }
+
     val uiState: StateFlow<DashboardUiState> = combine(
         observeDashboardOverview(
             permissionsFlow = permissionsFlow,
             isCameraFgsActiveFlow = monitoringController.isCameraFgsActive,
         ),
-        monitoringController.isServiceRunning,
-        monitoringController.isCameraFgsActive,
-        tickerFlow,
-        errorMessageFlow,
-    ) { overview, serviceRunning, cameraFgsActive, nowMillis, errorMsg ->
+        liveStatusFlow,
+    ) { overview, live ->
         val config = overview.monitoringConfig
-        val activeRunning = serviceRunning && config.isMonitoringEnabled
+        val activeRunning = live.serviceRunning && config.isMonitoringEnabled
         val liveSessionMillis = if (activeRunning && config.monitoringStartedAtMillis != null) {
-            (nowMillis - config.monitoringStartedAtMillis).coerceAtLeast(0L)
+            (live.nowMillis - config.monitoringStartedAtMillis).coerceAtLeast(0L)
         } else {
             0L
         }
         DashboardUiState.Ready(
             overview = overview,
             isServiceRunning = activeRunning,
-            isCameraFgsActive = activeRunning && cameraFgsActive,
+            isCameraFgsActive = activeRunning && live.cameraFgsActive,
             liveMonitoringDurationMillis = config.totalAccumulatedMonitoringMillis + liveSessionMillis,
-            monitoringErrorMessage = errorMsg,
+            isAlarmActive = live.isAlarmActive,
+            alarmReason = live.alarmReason,
+            monitoringErrorMessage = live.errorMsg,
         )
     }.stateIn(
         scope = viewModelScope,
@@ -145,6 +170,22 @@ class DashboardViewModel @Inject constructor(
         }
     }
 
+    fun toggleAlarm() {
+        if (antiTheftAlarmManager.isAlarmActive.value) {
+            antiTheftAlarmManager.stopAlarm()
+        } else {
+            antiTheftAlarmManager.startAlarm(
+                reason = "Manual anti-theft siren & strobe check triggered from Dashboard.",
+            )
+        }
+    }
+
+    fun setChargerUnplugAlertEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            preferencesRepository.setChargerUnplugAlertEnabled(enabled)
+        }
+    }
+
     fun dismissError() {
         errorMessageFlow.value = null
     }
@@ -154,4 +195,13 @@ class DashboardViewModel @Inject constructor(
             securityRepository.acknowledgeEvent(eventId)
         }
     }
+
+    private data class LiveStatusSnapshot(
+        val serviceRunning: Boolean,
+        val cameraFgsActive: Boolean,
+        val nowMillis: Long,
+        val errorMsg: String?,
+        val isAlarmActive: Boolean,
+        val alarmReason: String?,
+    )
 }

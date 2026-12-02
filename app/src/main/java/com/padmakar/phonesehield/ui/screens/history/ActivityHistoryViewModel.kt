@@ -10,6 +10,7 @@ import com.padmakar.phonesehield.domain.model.SortOrder
 import com.padmakar.phonesehield.domain.repository.SecurityRepository
 import com.padmakar.phonesehield.domain.usecase.ObserveActivityHistoryUseCase
 import dagger.hilt.android.lifecycle.HiltViewModel
+import java.time.Instant
 import javax.inject.Inject
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -137,5 +138,32 @@ class ActivityHistoryViewModel @Inject constructor(
         viewModelScope.launch {
             securityRepository.acknowledgeEvent(eventId)
         }
+    }
+
+    fun buildCsvExportText(): String {
+        val currentEvents = uiState.value.events
+        return buildString {
+            appendLine("id,timestamp_utc,event_type,severity,detection_method,title,description,source_module,capture_status,is_acknowledged")
+            currentEvents.forEach { event ->
+                val row = listOf(
+                    event.id.toString(),
+                    Instant.ofEpochMilli(event.timestampMillis).toString(),
+                    event.eventType.name,
+                    event.severity.name,
+                    event.detectionMethod.name,
+                    csvEscape(event.title),
+                    csvEscape(event.description),
+                    csvEscape(event.sourceModule),
+                    event.captureStatus?.name.orEmpty(),
+                    event.isAcknowledged.toString(),
+                )
+                appendLine(row.joinToString(","))
+            }
+        }
+    }
+
+    private fun csvEscape(raw: String): String {
+        val clean = raw.replace('\n', ' ').replace('\r', ' ')
+        return "\"${clean.replace("\"", "\"\"")}\""
     }
 }

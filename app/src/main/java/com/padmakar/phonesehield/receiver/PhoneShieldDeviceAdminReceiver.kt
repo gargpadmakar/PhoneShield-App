@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.Intent
 import android.os.UserHandle
 import com.padmakar.phonesehield.core.notification.PhoneShieldNotificationManager
+import com.padmakar.phonesehield.core.security.AntiTheftAlarmManager
 import com.padmakar.phonesehield.domain.model.DetectionMethod
 import com.padmakar.phonesehield.domain.model.EventSeverity
 import com.padmakar.phonesehield.domain.model.EventType
@@ -30,6 +31,7 @@ class PhoneShieldDeviceAdminReceiver : DeviceAdminReceiver() {
         fun securityRepository(): SecurityRepository
         fun preferencesRepository(): PreferencesRepository
         fun notificationManager(): PhoneShieldNotificationManager
+        fun antiTheftAlarmManager(): AntiTheftAlarmManager
     }
 
     private fun entryPoint(context: Context): DeviceAdminEntryPoint =
@@ -112,6 +114,12 @@ class PhoneShieldDeviceAdminReceiver : DeviceAdminReceiver() {
                     ep.notificationManager().postSecurityAlert(
                         title = "Suspicious Unlock Attempts ($failedCount)",
                         body = "DeviceAdminReceiver reported $failedCount failed unlock attempts. Open PhoneShield to review activity.",
+                    )
+                }
+
+                if (reachedThreshold && prefs.autoSirenOnFailedAuth) {
+                    ep.antiTheftAlarmManager().startAlarm(
+                        reason = "Failed unlock threshold ($failedCount attempts) exceeded.",
                     )
                 }
             } finally {

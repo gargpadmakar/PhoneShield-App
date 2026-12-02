@@ -9,11 +9,13 @@ import android.os.IBinder
 import androidx.core.content.ContextCompat
 import com.padmakar.phonesehield.core.camera.UnlockMonitoringCoordinator
 import com.padmakar.phonesehield.core.notification.PhoneShieldNotificationManager
+import com.padmakar.phonesehield.core.security.AntiTheftAlarmManager
 import com.padmakar.phonesehield.core.security.PermissionStatusChecker
 import com.padmakar.phonesehield.domain.model.DetectionMethod
 import com.padmakar.phonesehield.domain.model.EventSeverity
 import com.padmakar.phonesehield.domain.model.EventType
 import com.padmakar.phonesehield.domain.model.SecurityEvent
+import com.padmakar.phonesehield.domain.repository.PreferencesRepository
 import com.padmakar.phonesehield.domain.repository.SecurityRepository
 import com.padmakar.phonesehield.receiver.EventDeduplicator
 import com.padmakar.phonesehield.receiver.ScreenAndUnlockReceiver
@@ -23,16 +25,19 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 @AndroidEntryPoint
 class PhoneShieldMonitoringService : Service() {
 
     @Inject lateinit var securityRepository: SecurityRepository
+    @Inject lateinit var preferencesRepository: PreferencesRepository
     @Inject lateinit var notificationManager: PhoneShieldNotificationManager
     @Inject lateinit var monitoringController: MonitoringController
     @Inject lateinit var permissionChecker: PermissionStatusChecker
     @Inject lateinit var unlockMonitoringCoordinator: UnlockMonitoringCoordinator
+    @Inject lateinit var antiTheftAlarmManager: AntiTheftAlarmManager
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var screenReceiver: ScreenAndUnlockReceiver? = null
@@ -203,6 +208,31 @@ class PhoneShieldMonitoringService : Service() {
                                 )
                             )
                         }
+                        EventType.CHARGER_DISCONNECTED -> {
+                            val prefs = preferencesRepository.observePreferences().first()
+                            if (prefs.chargerUnplugAlertEnabled) {
+                                securityRepository.recordSecurityEvent(
+                                    SecurityEvent(
+                                        title = "Charger Unplugged While Armed",
+                                        description = "Power source disconnected while PhoneShield Charger Unplug Guard was active.",
+                                        eventType = EventType.CHARGER_DISCONNECTED,
+                                        detectionMethod = DetectionMethod.DETECTED,
+                                        severity = EventSeverity.HIGH,
+                                        sourceModule = "ChargerGuardReceiver",
+                                        timestampMillis = timestamp,
+                                    )
+                                )
+                                if (prefs.notificationsEnabled) {
+                                    notificationManager.postSecurityAlert(
+                                        title = "Charger Disconnected",
+                                        body = "PhoneShield detected power removal while Charger Unplug Guard was enabled.",
+                                    )
+                                }
+                                antiTheftAlarmManager.startAlarm(
+                                    reason = "Charger unplugged while Charger Unplug Guard was armed.",
+                                )
+                            }
+                        }
                         else -> Unit
                     }
                 }
@@ -213,6 +243,7 @@ class PhoneShieldMonitoringService : Service() {
             addAction(Intent.ACTION_SCREEN_ON)
             addAction(Intent.ACTION_SCREEN_OFF)
             addAction(Intent.ACTION_USER_PRESENT)
+            addAction(Intent.ACTION_POWER_DISCONNECTED)
         }
         ContextCompat.registerReceiver(
             this,
@@ -224,6 +255,7 @@ class PhoneShieldMonitoringService : Service() {
     }
 
     private fun stopMonitoringSession(reason: String) {
+        antiTheftAlarmManager.stopAlarm()
         screenReceiver?.let { receiver ->
             runCatching { unregisterReceiver(receiver) }
         }

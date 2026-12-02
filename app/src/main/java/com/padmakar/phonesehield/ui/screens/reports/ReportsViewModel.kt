@@ -5,13 +5,19 @@ import androidx.lifecycle.viewModelScope
 import com.padmakar.phonesehield.core.security.PermissionStatusChecker
 import com.padmakar.phonesehield.core.usage.UsageStatsReader
 import com.padmakar.phonesehield.domain.model.ReportPeriod
+import com.padmakar.phonesehield.domain.model.SecurityReportSnapshot
 import com.padmakar.phonesehield.domain.model.SecuritySummary
 import com.padmakar.phonesehield.domain.repository.SecurityRepository
 import com.padmakar.phonesehield.domain.usecase.CreateReportSnapshotUseCase
+import com.padmakar.phonesehield.domain.usecase.DeleteReportSnapshotUseCase
 import com.padmakar.phonesehield.domain.usecase.ObserveReportsUseCase
 import com.padmakar.phonesehield.domain.usecase.ReportsOverview
 import dagger.hilt.android.lifecycle.HiltViewModel
+import java.time.Instant
 import java.time.LocalDate
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.Locale
 import javax.inject.Inject
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -38,6 +44,8 @@ data class ReportsUiState(
     val hasUsageAccess: Boolean = false,
     val isSaving: Boolean = false,
     val isLoading: Boolean = true,
+    val selectedSnapshot: SecurityReportSnapshot? = null,
+    val statusMessage: String? = null,
 )
 
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -45,6 +53,7 @@ data class ReportsUiState(
 class ReportsViewModel @Inject constructor(
     private val observeReports: ObserveReportsUseCase,
     private val createReportSnapshot: CreateReportSnapshotUseCase,
+    private val deleteReportSnapshot: DeleteReportSnapshotUseCase,
     private val securityRepository: SecurityRepository,
     private val permissionChecker: PermissionStatusChecker,
     private val usageStatsReader: UsageStatsReader,
@@ -53,19 +62,25 @@ class ReportsViewModel @Inject constructor(
     private val selectedPeriod = MutableStateFlow(ReportPeriod.DAILY)
     private val hasUsageAccess = MutableStateFlow(permissionChecker.getSnapshot().hasUsageAccess)
     private val isSaving = MutableStateFlow(false)
+    private val selectedSnapshot = MutableStateFlow<SecurityReportSnapshot?>(null)
+    private val statusMessage = MutableStateFlow<String?>(null)
 
     val uiState: StateFlow<ReportsUiState> = selectedPeriod.flatMapLatest { period ->
         combine(
             observeReports(period),
             hasUsageAccess,
             isSaving,
-        ) { overview, usageGranted, saving ->
+            selectedSnapshot,
+            statusMessage,
+        ) { overview, usageGranted, saving, selected, message ->
             ReportsUiState(
                 selectedPeriod = period,
                 overview = overview,
                 hasUsageAccess = usageGranted,
                 isSaving = saving,
                 isLoading = false,
+                selectedSnapshot = selected,
+                statusMessage = message,
             )
         }
     }.stateIn(
@@ -100,16 +115,80 @@ class ReportsViewModel @Inject constructor(
         }
     }
 
-    fun saveReportSnapshot() {
+    fun saveReportSnapshot(customTitle: String? = null) {
         if (isSaving.value) return
         viewModelScope.launch {
             isSaving.value = true
             try {
-                val count = uiState.value.overview.snapshots.size + 1
-                val periodLabel = uiState.value.selectedPeriod.label
-                createReportSnapshot("$periodLabel Audit Snapshot #$count")
+                val current = uiState.value
+                val count = current.overview.snapshots.size + 1
+                val period = current.selectedPeriod
+                val title = customTitle
+                    ?.trim()
+                    ?.takeIf { it.isNotEmpty() }
+                    ?: "${period.label} Audit Snapshot #$count"
+                createReportSnapshot(title = title, period = period)
+                statusMessage.value = "Saved \"$title\" to audit archive."
             } finally {
                 isSaving.value = false
+            }
+        }
+    }
+
+    fun openSnapshotDetails(snapshot: SecurityReportSnapshot) {
+        selectedSnapshot.value = snapshot
+    }
+
+    fun closeSnapshotDetails() {
+        selectedSnapshot.value = null
+    }
+
+    fun deleteSnapshot(snapshotId: Long) {
+        viewModelScope.launch {
+            deleteReportSnapshot(snapshotId)
+            if (selectedSnapshot.value?.id == snapshotId) {
+                selectedSnapshot.value = null
+            }
+            statusMessage.value = "Removed audit snapshot from archive."
+        }
+    }
+
+    fun dismissStatusMessage() {
+        statusMessage.value = null
+    }
+
+    fun formatShareableAuditText(snapshot: SecurityReportSnapshot): String {
+        val formatter = DateTimeFormatter.ofPattern("MMM dd, yyyy HH:mm:ss", Locale.getDefault())
+        val generatedText = Instant.ofEpochMilli(snapshot.generatedAtMillis)
+            .atZone(ZoneId.systemDefault())
+            .format(formatter)
+        val periodStartText = if (snapshot.periodStartMillis > 0L) {
+            Instant.ofEpochMilli(snapshot.periodStartMillis)
+                .atZone(ZoneId.systemDefault())
+                .format(formatter)
+        } else {
+            "N/A"
+        }
+        return buildString {
+            appendLine("PhoneShield Security Audit Snapshot")
+            appendLine("====================================")
+            appendLine("Title: ${snapshot.title}")
+            appendLine("Posture: ${snapshot.postureLabel}")
+            appendLine("Window: ${snapshot.periodLabel} (Since $periodStartText)")
+            appendLine("Generated: $generatedText")
+            appendLine("Origin: ${if (snapshot.isAutoGenerated) "Automatic Daily Archive" else "Manual Snapshot"}")
+            appendLine()
+            appendLine("Breakdown:")
+            appendLine("- Total Logged Events: ${snapshot.totalEventsCount}")
+            appendLine("- Successful Unlocks: ${snapshot.unlockCount}")
+            appendLine("- Failed Auth Attempts: ${snapshot.failedAuthCount}")
+            appendLine("- Screen ON / OFF: ${snapshot.screenOnCount} / ${snapshot.screenOffCount}")
+            appendLine("- Suspicious Incidents: ${snapshot.suspiciousEventsCount}")
+            appendLine("- Intruder Vault Photos: ${snapshot.intruderCapturesCount}")
+            appendLine("- Tracked Foreground Apps: ${snapshot.appUsageCount}")
+            if (snapshot.summaryNotes.isNotBlank()) {
+                appendLine()
+                appendLine("Notes: ${snapshot.summaryNotes}")
             }
         }
     }

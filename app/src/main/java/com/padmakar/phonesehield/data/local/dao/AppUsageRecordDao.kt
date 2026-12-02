@@ -18,6 +18,9 @@ interface AppUsageRecordDao {
     )
     fun observeUsageSince(sinceEpochDay: Long): Flow<List<AppUsageRecordEntity>>
 
+    @Query("SELECT COUNT(DISTINCT packageName) FROM app_usage_records WHERE bucketDateEpochDay >= :sinceEpochDay")
+    suspend fun getDistinctAppsCountSince(sinceEpochDay: Long): Int
+
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun upsertRecords(records: List<AppUsageRecordEntity>)
 

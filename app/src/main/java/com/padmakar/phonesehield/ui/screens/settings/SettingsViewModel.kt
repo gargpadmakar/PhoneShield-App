@@ -136,6 +136,14 @@ class SettingsViewModel @Inject constructor(
         viewModelScope.launch { preferencesRepository.setHighContrastAlerts(enabled) }
     }
 
+    fun setChargerUnplugAlertEnabled(enabled: Boolean) {
+        viewModelScope.launch { preferencesRepository.setChargerUnplugAlertEnabled(enabled) }
+    }
+
+    fun setAutoSirenOnFailedAuth(enabled: Boolean) {
+        viewModelScope.launch { preferencesRepository.setAutoSirenOnFailedAuth(enabled) }
+    }
+
     fun setBiometricLockEnabled(enabled: Boolean) {
         viewModelScope.launch {
             if (enabled && !permissionChecker.getSnapshot().isBiometricAvailable) {

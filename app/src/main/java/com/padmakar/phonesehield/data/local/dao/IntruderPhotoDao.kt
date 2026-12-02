@@ -24,6 +24,9 @@ interface IntruderPhotoDao {
     @Query("SELECT COUNT(*) FROM intruder_photos")
     suspend fun getTotalPhotosCount(): Int
 
+    @Query("SELECT COUNT(*) FROM intruder_photos WHERE timestampMillis >= :sinceMillis")
+    suspend fun getPhotosCountSince(sinceMillis: Long): Int
+
     @Query("SELECT filePath FROM intruder_photos WHERE id = :photoId")
     suspend fun getFilePathById(photoId: Long): String?
 

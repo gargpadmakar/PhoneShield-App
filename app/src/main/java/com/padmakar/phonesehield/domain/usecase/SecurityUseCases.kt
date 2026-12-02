@@ -127,6 +127,18 @@ class ObserveReportsUseCase @Inject constructor(
 class CreateReportSnapshotUseCase @Inject constructor(
     private val securityRepository: SecurityRepository,
 ) {
-    suspend operator fun invoke(title: String): Long =
-        securityRepository.createReportSnapshot(title)
+    suspend operator fun invoke(
+        title: String,
+        period: ReportPeriod = ReportPeriod.DAILY,
+    ): Long = securityRepository.createReportSnapshot(
+        title = title,
+        period = period,
+    )
+}
+
+class DeleteReportSnapshotUseCase @Inject constructor(
+    private val securityRepository: SecurityRepository,
+) {
+    suspend operator fun invoke(reportId: Long) =
+        securityRepository.deleteReportSnapshot(reportId)
 }

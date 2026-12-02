@@ -50,6 +50,7 @@ class PermissionStatusChecker @Inject constructor(
         val isDeviceAdminActive = checkDeviceAdminActive()
         val isBatteryIgnored = checkBatteryOptimizationIgnored()
         val isBiometricAvailable = checkBiometricAvailable()
+        val isDeviceSecure = checkDeviceSecure()
 
         return PermissionReadinessSnapshot(
             hasCameraPermission = hasCameraPermission,
@@ -60,6 +61,7 @@ class PermissionStatusChecker @Inject constructor(
             hasNotificationPermission = hasNotificationPermission,
             isBatteryOptimizationIgnored = isBatteryIgnored,
             isBiometricAvailable = isBiometricAvailable,
+            isDeviceSecure = isDeviceSecure,
         )
     }
 
@@ -155,6 +157,11 @@ class PermissionStatusChecker @Inject constructor(
         manager.canAuthenticate(authenticators) == BiometricManager.BIOMETRIC_SUCCESS
     }.getOrDefault(false)
 
+    private fun checkDeviceSecure(): Boolean = runCatching {
+        val keyguardManager = context.getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
+        keyguardManager?.isDeviceSecure == true
+    }.getOrDefault(false)
+
     fun deviceAdminComponent(): ComponentName =
         ComponentName(context, PhoneShieldDeviceAdminReceiver::class.java)
 
@@ -190,4 +197,7 @@ class PermissionStatusChecker @Inject constructor(
 
     fun createBatteryOptimizationSettingsIntent(): Intent =
         Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+
+    fun createSecuritySettingsIntent(): Intent =
+        Intent(Settings.ACTION_SECURITY_SETTINGS)
 }
