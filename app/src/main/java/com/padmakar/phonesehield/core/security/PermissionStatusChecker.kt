@@ -109,7 +109,14 @@ class PermissionStatusChecker @Inject constructor(
                 context.packageName,
             )
         }
-        mode == AppOpsManager.MODE_ALLOWED
+        if (mode == AppOpsManager.MODE_DEFAULT) {
+            ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.PACKAGE_USAGE_STATS,
+            ) == PackageManager.PERMISSION_GRANTED
+        } else {
+            mode == AppOpsManager.MODE_ALLOWED
+        }
     }.getOrDefault(false)
 
     fun checkDeviceAdminActive(): Boolean = runCatching {

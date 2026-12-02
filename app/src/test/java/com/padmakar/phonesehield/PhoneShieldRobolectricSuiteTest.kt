@@ -1,7 +1,9 @@
 package com.padmakar.phonesehield
 
+import android.app.AppOpsManager
 import android.content.Context
 import android.content.Intent
+import android.os.Process
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material3.Text
@@ -42,6 +44,7 @@ import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
+import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
@@ -170,12 +173,37 @@ class PhoneShieldRobolectricSuiteTest {
     @Test
     fun `permission checker defaults to denied in fresh robolectric sandbox`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
+        val appOpsManager = context.getSystemService(Context.APP_OPS_SERVICE) as AppOpsManager
+        // Robolectric's ShadowAppOpsManager defaults unconfigured ops to MODE_ALLOWED;
+        // explicitly reflect a fresh device where Usage Access starts as MODE_DEFAULT.
+        shadowOf(appOpsManager).setMode(
+            AppOpsManager.OPSTR_GET_USAGE_STATS,
+            Process.myUid(),
+            context.packageName,
+            AppOpsManager.MODE_DEFAULT,
+        )
         val checker = PermissionStatusChecker(context)
         val snap = checker.getSnapshot()
 
         assertFalse(snap.hasCameraPermission)
         assertFalse(snap.hasUsageAccess)
         assertFalse(snap.isDeviceAdminActive)
+    }
+
+    @Test
+    fun `permission checker detects usage access when app ops mode is allowed`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val appOpsManager = context.getSystemService(Context.APP_OPS_SERVICE) as AppOpsManager
+        shadowOf(appOpsManager).setMode(
+            AppOpsManager.OPSTR_GET_USAGE_STATS,
+            Process.myUid(),
+            context.packageName,
+            AppOpsManager.MODE_ALLOWED,
+        )
+        val checker = PermissionStatusChecker(context)
+        val snap = checker.getSnapshot()
+
+        assertTrue(snap.hasUsageAccess)
     }
 
     @Test
