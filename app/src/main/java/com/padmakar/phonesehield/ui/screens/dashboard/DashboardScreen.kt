@@ -67,6 +67,7 @@ fun DashboardScreen(
     onNavigateToGallery: () -> Unit,
     onNavigateToReports: () -> Unit,
     onNavigateToEdr: () -> Unit = {},
+    onNavigateToScreenTime: () -> Unit = {},
     modifier: Modifier = Modifier,
     viewModel: DashboardViewModel = hiltViewModel(),
 ) {
@@ -273,6 +274,7 @@ fun DashboardScreen(
                         EdrDefenseQuickCard(
                             integrity = state.edrIntegrity,
                             network = state.edrNetwork,
+                            networkGuardSummary = overview.networkGuardSummary,
                             onOpenEdrConsole = onNavigateToEdr,
                         )
                     }
@@ -352,10 +354,10 @@ fun DashboardScreen(
                                 color = MaterialTheme.colorScheme.onBackground,
                             )
                             TextButton(
-                                onClick = onNavigateToReports,
+                                onClick = onNavigateToScreenTime,
                                 modifier = Modifier.testTag("dashboard_view_usage_reports"),
                             ) {
-                                Text("Screen Time Report")
+                                Text("View App Log")
                             }
                         }
                     }
@@ -438,6 +440,7 @@ fun DashboardScreen(
                                 trackedAppsCount = overview.trackedAppsTodayCount,
                                 unlockCount = summary.unlockCount,
                                 topApps = overview.topAppUsage,
+                                onClick = onNavigateToScreenTime,
                             )
                         }
                         val usageRows = overview.topAppUsage.chunked(2)
@@ -467,6 +470,7 @@ fun DashboardScreen(
                                 trackedAppsCount = overview.trackedAppsTodayCount,
                                 unlockCount = summary.unlockCount,
                                 topApps = overview.topAppUsage,
+                                onClick = onNavigateToScreenTime,
                             )
                         }
                         items(

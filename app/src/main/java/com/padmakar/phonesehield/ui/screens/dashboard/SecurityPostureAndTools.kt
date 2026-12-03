@@ -51,6 +51,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import com.padmakar.phonesehield.domain.model.DeviceIntegritySnapshot
+import com.padmakar.phonesehield.domain.model.NetworkGuardSummary
 import com.padmakar.phonesehield.domain.model.NetworkPostureSnapshot
 import com.padmakar.phonesehield.domain.model.SecurityCheckStatus
 import com.padmakar.phonesehield.domain.model.SecurityPostureAudit
@@ -403,13 +404,15 @@ fun SecurityPostureCard(
 fun EdrDefenseQuickCard(
     integrity: DeviceIntegritySnapshot,
     network: NetworkPostureSnapshot,
+    networkGuardSummary: NetworkGuardSummary = NetworkGuardSummary(),
     onOpenEdrConsole: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val securityColors = LocalSecurityColors.current
     val hasActiveWarning = integrity.hasRootIndicators ||
         integrity.isUsbDebuggingEnabled ||
-        network.isCaptivePortal
+        network.isCaptivePortal ||
+        networkGuardSummary.unacknowledgedAnomaliesCount > 0
 
     Card(
         shape = MaterialTheme.shapes.large,
@@ -450,19 +453,34 @@ fun EdrDefenseQuickCard(
                 }
                 StatusBadge(
                     label = when {
+                        networkGuardSummary.unacknowledgedAnomaliesCount > 0 ->
+                            "${networkGuardSummary.unacknowledgedAnomaliesCount} Data Alert(s)"
                         integrity.hasRootIndicators -> "Root Signal"
                         integrity.isUsbDebuggingEnabled -> "ADB Active"
                         network.isCaptivePortal -> "Captive Wi-Fi"
+                        networkGuardSummary.isGuardActive -> "Data Guard Active"
                         network.isVpnActive || network.isPrivateDnsActive -> "Shielded"
+                        networkGuardSummary.monitoredAppsCount > 0 ->
+                            "Learning ${networkGuardSummary.learningProgressDays}/${networkGuardSummary.requiredLearningDays}d"
                         else -> "Ready"
                     },
                     tone = if (hasActiveWarning) BadgeTone.DANGER else BadgeTone.SUCCESS,
-                    showDot = hasActiveWarning,
+                    showDot = hasActiveWarning || networkGuardSummary.isGuardActive,
                 )
             }
 
+            val dataGuardSnippet = when {
+                networkGuardSummary.unacknowledgedAnomaliesCount > 0 ->
+                    "Data Guard flagged ${networkGuardSummary.unacknowledgedAnomaliesCount} unusual background/killed transmit spike(s)"
+                networkGuardSummary.isGuardActive ->
+                    "Data Guard active across ${networkGuardSummary.baselinedAppsCount} baselined apps"
+                networkGuardSummary.monitoredAppsCount > 0 ->
+                    "Data Guard learning baseline (Day ${networkGuardSummary.learningProgressDays}/${networkGuardSummary.requiredLearningDays} across ${networkGuardSummary.monitoredAppsCount} apps)"
+                else -> "Data Guard monitors per-app background & killed-state transmit baselines"
+            }
+
             Text(
-                text = "Patch ${integrity.securityPatchLevel} • ${network.riskSummary}. Audit sideloaded apps, Private DNS, USB debugging, and run containment playbooks.",
+                text = "Patch ${integrity.securityPatchLevel} • $dataGuardSnippet. ${network.riskSummary}.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )

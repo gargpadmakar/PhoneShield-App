@@ -12,6 +12,7 @@ import android.os.IBinder
 import androidx.core.content.ContextCompat
 import com.padmakar.phonesehield.core.camera.UnlockMonitoringCoordinator
 import com.padmakar.phonesehield.core.edr.EndpointEdrScanner
+import com.padmakar.phonesehield.core.network.NetworkBehaviorMonitorCoordinator
 import com.padmakar.phonesehield.core.notification.PhoneShieldNotificationManager
 import com.padmakar.phonesehield.core.security.AntiTheftAlarmManager
 import com.padmakar.phonesehield.core.security.PermissionStatusChecker
@@ -43,6 +44,7 @@ class PhoneShieldMonitoringService : Service() {
     @Inject lateinit var unlockMonitoringCoordinator: UnlockMonitoringCoordinator
     @Inject lateinit var antiTheftAlarmManager: AntiTheftAlarmManager
     @Inject lateinit var endpointEdrScanner: EndpointEdrScanner
+    @Inject lateinit var networkBehaviorMonitorCoordinator: NetworkBehaviorMonitorCoordinator
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var screenReceiver: ScreenAndUnlockReceiver? = null
@@ -116,6 +118,9 @@ class PhoneShieldMonitoringService : Service() {
                         timestampMillis = System.currentTimeMillis(),
                     )
                 )
+            }
+            runCatching {
+                networkBehaviorMonitorCoordinator.runSweepIfStale(30L * 60L * 1000L)
             }
         }
     }
@@ -216,6 +221,9 @@ class PhoneShieldMonitoringService : Service() {
                                     timestampMillis = timestamp,
                                 )
                             )
+                            runCatching {
+                                networkBehaviorMonitorCoordinator.runSweepIfStale(60L * 60L * 1000L)
+                            }
                         }
                         EventType.SCREEN_OFF -> {
                             securityRepository.recordSecurityEvent(

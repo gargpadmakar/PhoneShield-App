@@ -122,5 +122,6 @@ class PhoneShieldNotificationManager @Inject constructor(
         const val MONITORING_NOTIFICATION_ID = 4101
         const val ALERT_NOTIFICATION_ID = 4201
         const val REBOOT_NOTIFICATION_ID = 4202
+        const val NETWORK_GUARD_NOTIFICATION_ID = 4203
     }
 }

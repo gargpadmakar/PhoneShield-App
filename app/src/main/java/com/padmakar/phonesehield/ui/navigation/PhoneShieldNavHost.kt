@@ -46,6 +46,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -53,6 +54,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import com.padmakar.phonesehield.ui.components.FullScreenOverlayState
 import com.padmakar.phonesehield.ui.components.LocalFullScreenOverlay
+import com.padmakar.phonesehield.ui.components.PhoneShieldSplashOverlay
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -76,6 +78,7 @@ import com.padmakar.phonesehield.ui.screens.gallery.IntruderGalleryScreen
 import com.padmakar.phonesehield.ui.screens.history.ActivityHistoryScreen
 import com.padmakar.phonesehield.ui.screens.manual.UserManualScreen
 import com.padmakar.phonesehield.ui.screens.reports.ReportsScreen
+import com.padmakar.phonesehield.ui.screens.screentime.ScreenTimeDetailScreen
 import com.padmakar.phonesehield.ui.screens.settings.SettingsScreen
 import com.padmakar.phonesehield.ui.theme.LocalSecurityColors
 import com.padmakar.phonesehield.ui.theme.PhoneShieldTheme
@@ -85,17 +88,27 @@ fun PhoneShieldAppRoot(
     mainViewModel: MainViewModel = hiltViewModel(),
 ) {
     val shellState by mainViewModel.shellState.collectAsStateWithLifecycle()
+    var showSplash by rememberSaveable { mutableStateOf(true) }
 
     PhoneShieldTheme(
         themeMode = shellState.preferences.themeMode,
         highContrastAlerts = shellState.preferences.highContrastAlerts,
     ) {
-        if (!shellState.isBiometricUnlocked && shellState.preferences.biometricLockEnabled) {
-            BiometricLockGateScreen(
-                onUnlocked = mainViewModel::onBiometricAuthenticated,
-            )
-        } else {
-            PhoneShieldScaffold(shellState = shellState)
+        val biometricLocked = !shellState.isBiometricUnlocked && shellState.preferences.biometricLockEnabled
+        Box(modifier = Modifier.fillMaxSize()) {
+            if (!showSplash && biometricLocked) {
+                BiometricLockGateScreen(
+                    onUnlocked = mainViewModel::onBiometricAuthenticated,
+                )
+            } else if (!biometricLocked) {
+                PhoneShieldScaffold(shellState = shellState)
+            }
+
+            if (showSplash) {
+                PhoneShieldSplashOverlay(
+                    onFinished = { showSplash = false },
+                )
+            }
         }
     }
 }
@@ -205,11 +218,24 @@ fun PhoneShieldScaffold(
                     launchSingleTop = true
                 }
             },
+            onNavigateToScreenTime = {
+                navController.navigate(PhoneShieldRoute.ScreenTimeDetail) {
+                    launchSingleTop = true
+                }
+            },
         )
     },
     historyContent: @Composable () -> Unit = { ActivityHistoryScreen() },
     galleryContent: @Composable () -> Unit = { IntruderGalleryScreen() },
-    reportsContent: @Composable () -> Unit = { ReportsScreen() },
+    reportsContent: @Composable () -> Unit = {
+        ReportsScreen(
+            onNavigateToScreenTime = {
+                navController.navigate(PhoneShieldRoute.ScreenTimeDetail) {
+                    launchSingleTop = true
+                }
+            },
+        )
+    },
     settingsContent: @Composable () -> Unit = {
         SettingsScreen(
             onOpenUserManual = {
@@ -238,12 +264,14 @@ fun PhoneShieldScaffold(
             },
         )
     },
+    screenTimeContent: @Composable () -> Unit = { ScreenTimeDetailScreen() },
 ) {
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentDestination = backStackEntry?.destination
     val isEdrDestination = currentDestination?.hasRoute(PhoneShieldRoute.EdrCenter::class) == true
     val isManualDestination = currentDestination?.hasRoute(PhoneShieldRoute.UserManual::class) == true
-    val isSubscreen = isEdrDestination || isManualDestination
+    val isScreenTimeDestination = currentDestination?.hasRoute(PhoneShieldRoute.ScreenTimeDetail::class) == true
+    val isSubscreen = isEdrDestination || isManualDestination || isScreenTimeDestination
     val activeTopLevel = TopLevelDestination.entries.firstOrNull { dest ->
         currentDestination?.hasRoute(dest.route::class) == true
     } ?: TopLevelDestination.HOME
@@ -276,12 +304,14 @@ fun PhoneShieldScaffold(
                     title = when {
                         isEdrDestination -> "EDR Console"
                         isManualDestination -> "User Manual"
+                        isScreenTimeDestination -> "Screen Time Log"
                         activeTopLevel == TopLevelDestination.HOME -> stringResource(R.string.app_name)
                         else -> stringResource(activeTopLevel.labelRes)
                     },
                     subtitle = when {
                         isEdrDestination -> stringResource(R.string.subtitle_edr)
                         isManualDestination -> stringResource(R.string.subtitle_user_manual)
+                        isScreenTimeDestination -> stringResource(R.string.subtitle_screen_time)
                         else -> stringResource(activeTopLevel.subtitleRes)
                     },
                     hasAlert = hasAlert,
@@ -317,7 +347,7 @@ fun PhoneShieldScaffold(
                             TopLevelDestination.entries.forEach { destination ->
                                 val selected = activeTopLevel == destination
                                 val badgeCount = when (destination) {
-                                    TopLevelDestination.HISTORY -> shellState.summary.suspiciousEventsCount
+                                    TopLevelDestination.HISTORY -> shellState.summary.unacknowledgedSuspiciousCount
                                     TopLevelDestination.GALLERY -> shellState.summary.unreviewedPhotoCount
                                     else -> 0
                                 }
@@ -379,7 +409,7 @@ fun PhoneShieldScaffold(
                             TopLevelDestination.entries.forEach { destination ->
                                 val selected = activeTopLevel == destination
                                 val badgeCount = when (destination) {
-                                    TopLevelDestination.HISTORY -> shellState.summary.suspiciousEventsCount
+                                    TopLevelDestination.HISTORY -> shellState.summary.unacknowledgedSuspiciousCount
                                     TopLevelDestination.GALLERY -> shellState.summary.unreviewedPhotoCount
                                     else -> 0
                                 }
@@ -461,6 +491,9 @@ fun PhoneShieldScaffold(
                         }
                         composable<PhoneShieldRoute.UserManual> {
                             manualContent()
+                        }
+                        composable<PhoneShieldRoute.ScreenTimeDetail> {
+                            screenTimeContent()
                         }
                     }
                 }

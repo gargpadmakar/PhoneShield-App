@@ -1,6 +1,7 @@
 package com.padmakar.phonesehield.data.local
 
 import androidx.room.TypeConverter
+import com.padmakar.phonesehield.domain.model.AppExecutionState
 import com.padmakar.phonesehield.domain.model.CaptureStatus
 import com.padmakar.phonesehield.domain.model.DetectionMethod
 import com.padmakar.phonesehield.domain.model.EventSeverity
@@ -34,4 +35,11 @@ class SecurityTypeConverters {
     @TypeConverter
     fun toCaptureStatus(value: String?): CaptureStatus? =
         value?.let { runCatching { CaptureStatus.valueOf(it) }.getOrNull() }
+
+    @TypeConverter
+    fun fromAppExecutionState(state: AppExecutionState): String = state.name
+
+    @TypeConverter
+    fun toAppExecutionState(value: String): AppExecutionState =
+        runCatching { AppExecutionState.valueOf(value) }.getOrDefault(AppExecutionState.BACKGROUND)
 }

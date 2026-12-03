@@ -18,9 +18,11 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Campaign
+import androidx.compose.material.icons.filled.CellTower
 import androidx.compose.material.icons.filled.NotificationsOff
 import androidx.compose.material.icons.filled.Radar
 import androidx.compose.material.icons.filled.Share
@@ -40,7 +42,9 @@ import androidx.compose.material3.SingleChoiceSegmentedButtonRow
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -57,6 +61,7 @@ import com.padmakar.phonesehield.ui.components.EmptySecurityState
 import com.padmakar.phonesehield.ui.components.StatusBadge
 import com.padmakar.phonesehield.ui.components.formatSecurityTimestamp
 import com.padmakar.phonesehield.ui.theme.LocalSecurityColors
+import kotlinx.coroutines.flow.distinctUntilChanged
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -75,10 +80,49 @@ fun EdrConsoleScreen(
 
     BoxWithConstraints(modifier = modifier.fillMaxSize()) {
         val horizontalPad = if (maxWidth >= 600.dp) 24.dp else 16.dp
-        val useWrappedTabs = maxWidth < 380.dp
+        val useWrappedTabs = maxWidth < 460.dp
         val report = uiState.report
+        val listState = rememberLazyListState()
+
+        LaunchedEffect(
+            listState,
+            uiState.selectedTab,
+            uiState.pagedFindings.size,
+            uiState.hasMoreFindings,
+            uiState.pagedApps.size,
+            uiState.hasMoreApps,
+            uiState.pagedBaselines.size,
+            uiState.hasMoreBaselines,
+        ) {
+            val shouldPaginate = when (uiState.selectedTab) {
+                EdrConsoleTab.FINDINGS -> uiState.hasMoreFindings && uiState.pagedFindings.isNotEmpty()
+                EdrConsoleTab.DATA_GUARD -> uiState.hasMoreBaselines && uiState.pagedBaselines.isNotEmpty()
+                EdrConsoleTab.APP_RISK -> uiState.hasMoreApps && uiState.pagedApps.isNotEmpty()
+                EdrConsoleTab.NETWORK_OS -> false
+            }
+            if (!shouldPaginate) return@LaunchedEffect
+
+            snapshotFlow {
+                val layoutInfo = listState.layoutInfo
+                val totalItems = layoutInfo.totalItemsCount
+                val lastVisible = layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
+                lastVisible to totalItems
+            }
+                .distinctUntilChanged()
+                .collect { (lastVisible, totalItems) ->
+                    if (totalItems > 0 && lastVisible >= totalItems - 3) {
+                        when (uiState.selectedTab) {
+                            EdrConsoleTab.FINDINGS -> viewModel.loadMoreFindings()
+                            EdrConsoleTab.DATA_GUARD -> viewModel.loadMoreBaselines()
+                            EdrConsoleTab.APP_RISK -> viewModel.loadMoreApps()
+                            EdrConsoleTab.NETWORK_OS -> Unit
+                        }
+                    }
+                }
+        }
 
         LazyColumn(
+            state = listState,
             modifier = Modifier
                 .fillMaxSize()
                 .testTag("edr_console_screen"),
@@ -298,8 +342,9 @@ fun EdrConsoleScreen(
             } else if (report != null) {
                 when (uiState.selectedTab) {
                     EdrConsoleTab.FINDINGS -> {
+                        val pagedFindings = uiState.pagedFindings
                         items(
-                            items = report.findings,
+                            items = pagedFindings,
                             key = { "finding_${it.id}" },
                         ) { finding ->
                             EdrFindingCard(
@@ -313,6 +358,138 @@ fun EdrConsoleScreen(
                                     runCatching { context.startActivity(intent) }
                                 },
                             )
+                        }
+                        if (uiState.allFindings.isNotEmpty()) {
+                            item(key = "edr_findings_pagination_footer") {
+                                EdrPaginationFooter(
+                                    shownCount = pagedFindings.size,
+                                    totalCount = uiState.allFindings.size,
+                                    itemLabel = "findings",
+                                    hasMore = uiState.hasMoreFindings,
+                                    pageIncrement = EdrViewModel.FINDINGS_PAGE_SIZE,
+                                    onLoadMore = viewModel::loadMoreFindings,
+                                    buttonTag = "edr_findings_load_more_button",
+                                )
+                            }
+                        }
+                    }
+
+                    EdrConsoleTab.DATA_GUARD -> {
+                        item(key = "data_guard_overview") {
+                            DataGuardOverviewCard(
+                                summary = uiState.networkGuardSummary,
+                                hasUsageAccess = uiState.hasUsageAccess,
+                                isSampling = uiState.isSamplingNetwork,
+                                onRunSampleSweep = viewModel::runDataGuardSampleSweep,
+                                onGrantUsageAccess = {
+                                    runCatching { context.startActivity(viewModel.createUsageAccessIntent()) }
+                                },
+                                onAcknowledgeAllAnomalies = viewModel::acknowledgeAllNetworkAnomalies,
+                            )
+                        }
+
+                        if (uiState.networkAnomalies.isNotEmpty()) {
+                            item(key = "data_guard_anomalies_header") {
+                                Text(
+                                    text = "Detected Transmit Anomalies (${uiState.networkAnomalies.size})",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = MaterialTheme.colorScheme.onBackground,
+                                )
+                            }
+                            items(
+                                items = uiState.networkAnomalies.take(15),
+                                key = { "net_anomaly_${it.id}" },
+                            ) { anomaly ->
+                                NetworkAnomalyCard(
+                                    anomaly = anomaly,
+                                    onAcknowledge = { viewModel.acknowledgeNetworkAnomaly(anomaly.id) },
+                                    onInspectApp = {
+                                        runCatching {
+                                            context.startActivity(
+                                                viewModel.createRemediationIntent(
+                                                    target = EdrRemediationTarget.APP_DETAILS,
+                                                    packageName = anomaly.packageName,
+                                                ),
+                                            )
+                                        }
+                                    },
+                                    onAllowlistApp = {
+                                        viewModel.toggleNetworkPackageAllowlisted(
+                                            packageName = anomaly.packageName,
+                                            appName = anomaly.appName,
+                                            currentlyAllowlisted = false,
+                                        )
+                                    },
+                                )
+                            }
+                        }
+
+                        item(key = "data_guard_filters") {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                DataGuardFilter.entries.forEach { filter ->
+                                    FilterChip(
+                                        selected = uiState.dataGuardFilter == filter,
+                                        onClick = { viewModel.selectDataGuardFilter(filter) },
+                                        label = { Text(filter.label) },
+                                        modifier = Modifier.testTag("data_guard_filter_${filter.name.lowercase()}"),
+                                    )
+                                }
+                            }
+                        }
+
+                        val filteredBaselines = uiState.filteredBaselines
+                        val pagedBaselines = uiState.pagedBaselines
+
+                        if (filteredBaselines.isEmpty()) {
+                            item(key = "data_guard_empty") {
+                                EmptySecurityState(
+                                    title = if (uiState.hasUsageAccess) {
+                                        "No Baseline Samples Match Filter"
+                                    } else {
+                                        "Usage Access Needed for Data Guard"
+                                    },
+                                    body = if (uiState.hasUsageAccess) {
+                                        "Tap Sample Telemetry Now above to snapshot per-app foreground, background, and killed-state transmit baselines."
+                                    } else {
+                                        "Grant Usage Access above so PhoneShield can inspect per-app NetworkStatsManager telemetry."
+                                    },
+                                    icon = Icons.Filled.CellTower,
+                                    badgeLabel = "${uiState.networkGuardSummary.monitoredAppsCount} Tracked",
+                                )
+                            }
+                        } else {
+                            items(
+                                items = pagedBaselines,
+                                key = { "net_base_${it.packageName}" },
+                            ) { baseline ->
+                                AppNetworkBaselineCard(
+                                    baseline = baseline,
+                                    onClick = { viewModel.openNetworkAppDetails(baseline.packageName) },
+                                    onToggleAllowlist = {
+                                        viewModel.toggleNetworkPackageAllowlisted(
+                                            packageName = baseline.packageName,
+                                            appName = baseline.appName,
+                                            currentlyAllowlisted = baseline.isAllowlisted,
+                                        )
+                                    },
+                                )
+                            }
+                            item(key = "data_guard_pagination_footer") {
+                                EdrPaginationFooter(
+                                    shownCount = pagedBaselines.size,
+                                    totalCount = filteredBaselines.size,
+                                    itemLabel = "app profiles",
+                                    hasMore = uiState.hasMoreBaselines,
+                                    pageIncrement = EdrViewModel.APPS_PAGE_SIZE,
+                                    onLoadMore = viewModel::loadMoreBaselines,
+                                    buttonTag = "data_guard_load_more_button",
+                                )
+                            }
                         }
                     }
 
@@ -360,14 +537,8 @@ fun EdrConsoleScreen(
                             }
                         }
 
-                        val filteredApps = when (uiState.appRiskFilter) {
-                            AppRiskFilter.FLAGGED -> report.appRisks.filter {
-                                !it.isTrusted && it.severity != ThreatSeverity.INFO
-                            }
-                            AppRiskFilter.SIDELOADED -> report.appRisks.filter { it.isSideloaded && !it.isSystemApp }
-                            AppRiskFilter.TRUSTED -> report.appRisks.filter { it.isTrusted }
-                            AppRiskFilter.ALL -> report.appRisks
-                        }
+                        val filteredApps = uiState.filteredApps
+                        val pagedApps = uiState.pagedApps
 
                         if (filteredApps.isEmpty()) {
                             item(key = "edr_apps_empty") {
@@ -385,7 +556,7 @@ fun EdrConsoleScreen(
                             }
                         } else {
                             items(
-                                items = filteredApps,
+                                items = pagedApps,
                                 key = { "app_${it.packageName}" },
                             ) { app ->
                                 InstalledAppRiskCard(
@@ -404,9 +575,80 @@ fun EdrConsoleScreen(
                                     onToggleTrust = { viewModel.togglePackageTrusted(app) },
                                 )
                             }
+                            item(key = "edr_apps_pagination_footer") {
+                                EdrPaginationFooter(
+                                    shownCount = pagedApps.size,
+                                    totalCount = filteredApps.size,
+                                    itemLabel = "apps",
+                                    hasMore = uiState.hasMoreApps,
+                                    pageIncrement = EdrViewModel.APPS_PAGE_SIZE,
+                                    onLoadMore = viewModel::loadMoreApps,
+                                    buttonTag = "edr_apps_load_more_button",
+                                )
+                            }
                         }
                     }
                 }
+            }
+        }
+
+        uiState.selectedBaselineApp?.let { selectedBaseline ->
+            AppNetworkSamplesDialog(
+                baseline = selectedBaseline,
+                samples = uiState.selectedAppSamples,
+                onDismiss = viewModel::closeNetworkAppDetails,
+                onToggleAllowlist = {
+                    viewModel.toggleNetworkPackageAllowlisted(
+                        packageName = selectedBaseline.packageName,
+                        appName = selectedBaseline.appName,
+                        currentlyAllowlisted = selectedBaseline.isAllowlisted,
+                    )
+                },
+                onOpenSystemAppInfo = {
+                    runCatching {
+                        context.startActivity(
+                            viewModel.createRemediationIntent(
+                                target = EdrRemediationTarget.APP_DETAILS,
+                                packageName = selectedBaseline.packageName,
+                            ),
+                        )
+                    }
+                },
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun EdrPaginationFooter(
+    shownCount: Int,
+    totalCount: Int,
+    itemLabel: String,
+    hasMore: Boolean,
+    pageIncrement: Int,
+    onLoadMore: () -> Unit,
+    buttonTag: String,
+) {
+    FlowRow(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 4.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text(
+            text = "Showing $shownCount of $totalCount $itemLabel",
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.align(Alignment.CenterVertically),
+        )
+        if (hasMore) {
+            OutlinedButton(
+                onClick = onLoadMore,
+                modifier = Modifier.testTag(buttonTag),
+            ) {
+                Text("Load More (+$pageIncrement)")
             }
         }
     }

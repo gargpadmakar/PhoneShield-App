@@ -19,6 +19,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 
@@ -28,6 +29,9 @@ data class ActivityHistoryUiState(
     val sortOrder: SortOrder = SortOrder.NEWEST_FIRST,
     val searchQuery: String = "",
     val events: List<SecurityEvent> = emptyList(),
+    val totalMatchingCount: Int = 0,
+    val unacknowledgedAlertsCount: Int = 0,
+    val hasMore: Boolean = false,
     val selectedEvent: SecurityEvent? = null,
     val selectedEventPhoto: IntruderPhoto? = null,
     val isLoading: Boolean = true,
@@ -44,6 +48,7 @@ class ActivityHistoryViewModel @Inject constructor(
     private val selectedDateRange = MutableStateFlow(DateRangeFilter.ALL_TIME)
     private val sortOrder = MutableStateFlow(SortOrder.NEWEST_FIRST)
     private val searchQuery = MutableStateFlow("")
+    private val pageLimit = MutableStateFlow(PAGE_SIZE)
     private val selectedEventId = MutableStateFlow<Long?>(null)
 
     private data class FilterCriteria(
@@ -51,6 +56,7 @@ class ActivityHistoryViewModel @Inject constructor(
         val dateRange: DateRangeFilter,
         val sortOrder: SortOrder,
         val query: String,
+        val limit: Int,
     )
 
     private val filterCriteriaFlow = combine(
@@ -58,8 +64,9 @@ class ActivityHistoryViewModel @Inject constructor(
         selectedDateRange,
         sortOrder,
         searchQuery,
-    ) { type, range, sort, query ->
-        FilterCriteria(type, range, sort, query)
+        pageLimit,
+    ) { type, range, sort, query, limit ->
+        FilterCriteria(type, range, sort, query, limit)
     }
 
     private val selectedDetailFlow = selectedEventId.flatMapLatest { id ->
@@ -79,22 +86,35 @@ class ActivityHistoryViewModel @Inject constructor(
         }
     }
 
+    private val unacknowledgedAlertsFlow = securityRepository.observeSecuritySummary()
+        .map { it.unacknowledgedSuspiciousCount }
+
     val uiState: StateFlow<ActivityHistoryUiState> = filterCriteriaFlow.flatMapLatest { criteria ->
         combine(
-            observeActivityHistory(
+            observeActivityHistory.observePaged(
                 eventType = criteria.eventType,
                 searchQuery = criteria.query,
                 dateRange = criteria.dateRange,
                 sortOrder = criteria.sortOrder,
+                limit = criteria.limit,
             ),
+            observeActivityHistory.observeCount(
+                eventType = criteria.eventType,
+                searchQuery = criteria.query,
+                dateRange = criteria.dateRange,
+            ),
+            unacknowledgedAlertsFlow,
             selectedDetailFlow,
-        ) { events, detail ->
+        ) { events, totalCount, unackedAlerts, detail ->
             ActivityHistoryUiState(
                 selectedEventType = criteria.eventType,
                 selectedDateRange = criteria.dateRange,
                 sortOrder = criteria.sortOrder,
                 searchQuery = criteria.query,
                 events = events,
+                totalMatchingCount = totalCount,
+                unacknowledgedAlertsCount = unackedAlerts,
+                hasMore = events.size < totalCount,
                 selectedEvent = detail.first,
                 selectedEventPhoto = detail.second,
                 isLoading = false,
@@ -108,10 +128,12 @@ class ActivityHistoryViewModel @Inject constructor(
 
     fun selectEventType(eventType: EventType?) {
         selectedEventType.value = eventType
+        pageLimit.value = PAGE_SIZE
     }
 
     fun selectDateRange(dateRange: DateRangeFilter) {
         selectedDateRange.value = dateRange
+        pageLimit.value = PAGE_SIZE
     }
 
     fun toggleSortOrder() {
@@ -120,10 +142,16 @@ class ActivityHistoryViewModel @Inject constructor(
         } else {
             SortOrder.NEWEST_FIRST
         }
+        pageLimit.value = PAGE_SIZE
     }
 
     fun updateSearchQuery(query: String) {
         searchQuery.value = query
+        pageLimit.value = PAGE_SIZE
+    }
+
+    fun loadMoreEvents() {
+        pageLimit.value = pageLimit.value + PAGE_SIZE
     }
 
     fun openEventDetails(eventId: Long) {
@@ -137,6 +165,12 @@ class ActivityHistoryViewModel @Inject constructor(
     fun acknowledgeEvent(eventId: Long) {
         viewModelScope.launch {
             securityRepository.acknowledgeEvent(eventId)
+        }
+    }
+
+    fun acknowledgeAllSuspicious() {
+        viewModelScope.launch {
+            securityRepository.acknowledgeAllSuspiciousEvents()
         }
     }
 
@@ -165,5 +199,9 @@ class ActivityHistoryViewModel @Inject constructor(
     private fun csvEscape(raw: String): String {
         val clean = raw.replace('\n', ' ').replace('\r', ' ')
         return "\"${clean.replace("\"", "\"\"")}\""
+    }
+
+    companion object {
+        const val PAGE_SIZE = 25
     }
 }

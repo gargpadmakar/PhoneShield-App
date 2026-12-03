@@ -36,6 +36,50 @@ interface SecurityEventDao {
         newestFirst: Boolean,
     ): Flow<List<SecurityEventEntity>>
 
+    @Query(
+        """
+        SELECT * FROM security_events
+        WHERE (:eventType IS NULL OR eventType = :eventType)
+          AND timestampMillis >= :sinceMillis
+          AND (
+            :query = ''
+            OR title LIKE '%' || :query || '%'
+            OR description LIKE '%' || :query || '%'
+            OR sourceModule LIKE '%' || :query || '%'
+          )
+        ORDER BY
+          CASE WHEN :newestFirst = 1 THEN timestampMillis END DESC,
+          CASE WHEN :newestFirst = 0 THEN timestampMillis END ASC
+        LIMIT :limit
+        """
+    )
+    fun observeFilteredEventsPaged(
+        eventType: EventType?,
+        query: String,
+        sinceMillis: Long,
+        newestFirst: Boolean,
+        limit: Int,
+    ): Flow<List<SecurityEventEntity>>
+
+    @Query(
+        """
+        SELECT COUNT(*) FROM security_events
+        WHERE (:eventType IS NULL OR eventType = :eventType)
+          AND timestampMillis >= :sinceMillis
+          AND (
+            :query = ''
+            OR title LIKE '%' || :query || '%'
+            OR description LIKE '%' || :query || '%'
+            OR sourceModule LIKE '%' || :query || '%'
+          )
+        """
+    )
+    fun observeFilteredEventsCount(
+        eventType: EventType?,
+        query: String,
+        sinceMillis: Long,
+    ): Flow<Int>
+
     @Query("SELECT * FROM security_events WHERE timestampMillis >= :sinceMillis ORDER BY timestampMillis DESC")
     fun observeEventsSince(sinceMillis: Long): Flow<List<SecurityEventEntity>>
 
@@ -60,7 +104,7 @@ interface SecurityEventDao {
     @Query(
         """
         SELECT COUNT(*) FROM security_events
-        WHERE eventType IN ('FAILED_AUTH', 'INTRUDER_CAPTURE')
+        WHERE eventType IN ('FAILED_AUTH', 'INTRUDER_CAPTURE', 'CHARGER_DISCONNECTED')
            OR severity IN ('HIGH', 'CRITICAL')
         """
     )
@@ -68,8 +112,20 @@ interface SecurityEventDao {
 
     @Query(
         """
+        SELECT COUNT(*) FROM security_events
+        WHERE isAcknowledged = 0
+          AND (
+            eventType IN ('FAILED_AUTH', 'INTRUDER_CAPTURE', 'CHARGER_DISCONNECTED')
+            OR severity IN ('HIGH', 'CRITICAL')
+          )
+        """
+    )
+    fun observeUnacknowledgedSuspiciousEventsCount(): Flow<Int>
+
+    @Query(
+        """
         SELECT * FROM security_events
-        WHERE eventType IN ('FAILED_AUTH', 'INTRUDER_CAPTURE')
+        WHERE eventType IN ('FAILED_AUTH', 'INTRUDER_CAPTURE', 'CHARGER_DISCONNECTED')
            OR severity IN ('HIGH', 'CRITICAL')
         ORDER BY timestampMillis DESC
         LIMIT 1
@@ -92,7 +148,7 @@ interface SecurityEventDao {
     @Query(
         """
         SELECT COUNT(*) FROM security_events
-        WHERE eventType IN ('FAILED_AUTH', 'INTRUDER_CAPTURE')
+        WHERE eventType IN ('FAILED_AUTH', 'INTRUDER_CAPTURE', 'CHARGER_DISCONNECTED')
            OR severity IN ('HIGH', 'CRITICAL')
         """
     )
@@ -103,7 +159,7 @@ interface SecurityEventDao {
         SELECT COUNT(*) FROM security_events
         WHERE timestampMillis >= :sinceMillis
           AND (
-            eventType IN ('FAILED_AUTH', 'INTRUDER_CAPTURE')
+            eventType IN ('FAILED_AUTH', 'INTRUDER_CAPTURE', 'CHARGER_DISCONNECTED')
             OR severity IN ('HIGH', 'CRITICAL')
           )
         """
@@ -166,6 +222,19 @@ interface SecurityEventDao {
 
     @Query("UPDATE security_events SET isAcknowledged = 1 WHERE id = :eventId")
     suspend fun acknowledgeEvent(eventId: Long)
+
+    @Query(
+        """
+        UPDATE security_events
+        SET isAcknowledged = 1
+        WHERE isAcknowledged = 0
+          AND (
+            eventType IN ('FAILED_AUTH', 'INTRUDER_CAPTURE', 'CHARGER_DISCONNECTED')
+            OR severity IN ('HIGH', 'CRITICAL')
+          )
+        """
+    )
+    suspend fun acknowledgeAllSuspiciousEvents()
 
     @Query("DELETE FROM security_events WHERE timestampMillis < :cutoffMillis")
     suspend fun deleteEventsOlderThan(cutoffMillis: Long): Int

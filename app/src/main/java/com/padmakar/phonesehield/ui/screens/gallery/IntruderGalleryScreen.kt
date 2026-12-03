@@ -28,6 +28,7 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -54,10 +55,12 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -86,6 +89,7 @@ import com.padmakar.phonesehield.ui.components.formatFullSecurityTimestamp
 import com.padmakar.phonesehield.ui.components.formatSecurityTimestamp
 import com.padmakar.phonesehield.ui.theme.LocalSecurityColors
 import java.io.File
+import kotlinx.coroutines.flow.distinctUntilChanged
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -164,9 +168,27 @@ fun IntruderGalleryScreen(
     BoxWithConstraints(modifier = modifier.fillMaxSize()) {
         val horizontalPad = if (maxWidth >= 600.dp) 24.dp else 16.dp
         val minCardWidth = if (maxWidth >= 600.dp) 220.dp else 156.dp
-        val displayedItems = uiState.filteredItems
+        val displayedItems = uiState.pagedItems
+        val gridState = rememberLazyGridState()
+
+        LaunchedEffect(gridState, displayedItems.size, uiState.hasMore) {
+            if (!uiState.hasMore || displayedItems.isEmpty()) return@LaunchedEffect
+            snapshotFlow {
+                val layoutInfo = gridState.layoutInfo
+                val totalItems = layoutInfo.totalItemsCount
+                val lastVisible = layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
+                lastVisible to totalItems
+            }
+                .distinctUntilChanged()
+                .collect { (lastVisible, totalItems) ->
+                    if (totalItems > 0 && lastVisible >= totalItems - 3) {
+                        viewModel.loadMoreItems()
+                    }
+                }
+        }
 
         LazyVerticalGrid(
+            state = gridState,
             columns = GridCells.Adaptive(minSize = minCardWidth),
             modifier = Modifier
                 .fillMaxSize()
@@ -488,6 +510,35 @@ fun IntruderGalleryScreen(
                             event = item.event,
                             onClick = { viewModel.openUnavailableEventDetail(item.event.id) },
                         )
+                    }
+                }
+
+                item(
+                    key = "gallery_pagination_footer",
+                    span = { GridItemSpan(maxLineSpan) },
+                ) {
+                    FlowRow(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 4.dp)
+                            .testTag("gallery_pagination_footer"),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Text(
+                            text = "Showing ${displayedItems.size} of ${uiState.totalFilteredCount} records",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.align(Alignment.CenterVertically),
+                        )
+                        if (uiState.hasMore) {
+                            OutlinedButton(
+                                onClick = viewModel::loadMoreItems,
+                                modifier = Modifier.testTag("gallery_load_more_button"),
+                            ) {
+                                Text("Load More (+${IntruderGalleryViewModel.PAGE_SIZE})")
+                            }
+                        }
                     }
                 }
             }

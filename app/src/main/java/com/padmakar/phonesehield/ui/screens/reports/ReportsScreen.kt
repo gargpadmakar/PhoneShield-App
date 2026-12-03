@@ -18,6 +18,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Addchart
 import androidx.compose.material.icons.filled.Assessment
@@ -45,6 +46,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -72,11 +74,13 @@ import com.padmakar.phonesehield.ui.components.SecurityTrendChart
 import com.padmakar.phonesehield.ui.components.StatusBadge
 import com.padmakar.phonesehield.ui.theme.LocalSecurityColors
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.distinctUntilChanged
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun ReportsScreen(
     modifier: Modifier = Modifier,
+    onNavigateToScreenTime: () -> Unit = {},
     viewModel: ReportsViewModel = hiltViewModel(),
 ) {
     val context = LocalContext.current
@@ -130,8 +134,26 @@ fun ReportsScreen(
         val isExpanded = maxWidth >= 840.dp
         val isTwoColCards = maxWidth >= 760.dp
         val useWrappedPeriodChips = maxWidth < 340.dp || fontScale >= 1.35f
+        val listState = rememberLazyListState()
+
+        LaunchedEffect(listState, uiState.pagedSnapshots.size, uiState.hasMoreSnapshots) {
+            if (!uiState.hasMoreSnapshots || uiState.pagedSnapshots.isEmpty()) return@LaunchedEffect
+            snapshotFlow {
+                val layoutInfo = listState.layoutInfo
+                val totalItems = layoutInfo.totalItemsCount
+                val lastVisible = layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: -1
+                lastVisible to totalItems
+            }
+                .distinctUntilChanged()
+                .collect { (lastVisible, totalItems) ->
+                    if (totalItems > 0 && lastVisible >= totalItems - 3) {
+                        viewModel.loadMoreSnapshots()
+                    }
+                }
+        }
 
         LazyColumn(
+            state = listState,
             modifier = Modifier
                 .fillMaxSize()
                 .testTag("reports_screen"),
@@ -294,35 +316,6 @@ fun ReportsScreen(
                         icon = Icons.Filled.QueryStats,
                     )
                 }
-            } else if (isTwoColCards) {
-                item(key = "reports_screen_time_summary") {
-                    PeriodScreenTimeCard(
-                        periodLabel = uiState.selectedPeriod.label,
-                        totalScreenTimeMillis = overview.totalPeriodScreenTimeMillis,
-                        dailyPoints = overview.dailyScreenTime,
-                        topApp = overview.appUsage.firstOrNull(),
-                    )
-                }
-                val usagePairs = overview.appUsage.take(10).chunked(2)
-                items(
-                    items = usagePairs,
-                    key = { pair -> "report_usage_pair_${pair.joinToString("_") { it.packageName }}" },
-                ) { pair ->
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        pair.forEach { record ->
-                            AppUsageRecordRow(
-                                record = record,
-                                modifier = Modifier.weight(1f),
-                            )
-                        }
-                        if (pair.size == 1) {
-                            Spacer(modifier = Modifier.weight(1f))
-                        }
-                    }
-                }
             } else {
                 item(key = "reports_screen_time_summary") {
                     PeriodScreenTimeCard(
@@ -330,13 +323,49 @@ fun ReportsScreen(
                         totalScreenTimeMillis = overview.totalPeriodScreenTimeMillis,
                         dailyPoints = overview.dailyScreenTime,
                         topApp = overview.appUsage.firstOrNull(),
+                        onClick = onNavigateToScreenTime,
                     )
                 }
-                items(
-                    items = overview.appUsage.take(10),
-                    key = { "report_usage_${it.packageName}" },
-                ) { record ->
-                    AppUsageRecordRow(record = record)
+                val pagedUsage = uiState.pagedAppUsage
+                if (isTwoColCards) {
+                    val usagePairs = pagedUsage.chunked(2)
+                    items(
+                        items = usagePairs,
+                        key = { pair -> "report_usage_pair_${pair.joinToString("_") { it.packageName }}" },
+                    ) { pair ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            pair.forEach { record ->
+                                AppUsageRecordRow(
+                                    record = record,
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                            if (pair.size == 1) {
+                                Spacer(modifier = Modifier.weight(1f))
+                            }
+                        }
+                    }
+                } else {
+                    items(
+                        items = pagedUsage,
+                        key = { "report_usage_${it.packageName}" },
+                    ) { record ->
+                        AppUsageRecordRow(record = record)
+                    }
+                }
+                item(key = "reports_usage_pagination_footer") {
+                    ReportsPaginationFooter(
+                        shownCount = pagedUsage.size,
+                        totalCount = overview.appUsage.size,
+                        itemLabel = "apps",
+                        hasMore = uiState.hasMoreAppUsage,
+                        pageIncrement = ReportsViewModel.USAGE_PAGE_SIZE,
+                        onLoadMore = viewModel::loadMoreAppUsage,
+                        buttonTag = "reports_usage_load_more_button",
+                    )
                 }
             }
 
@@ -430,40 +459,54 @@ fun ReportsScreen(
                         actionTestTag = "reports_empty_save_snapshot_button",
                     )
                 }
-            } else if (isTwoColCards) {
-                val snapshotPairs = overview.snapshots.chunked(2)
-                items(
-                    items = snapshotPairs,
-                    key = { pair -> "snap_pair_${pair.joinToString("_") { it.id.toString() }}" },
-                ) { pair ->
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    ) {
-                        pair.forEach { snapshot ->
-                            SnapshotRowCard(
-                                snapshot = snapshot,
-                                onOpenDetails = { viewModel.openSnapshotDetails(snapshot) },
-                                onShare = { shareSnapshot(snapshot) },
-                                onDelete = { pendingDeleteSnapshot = snapshot },
-                                modifier = Modifier.weight(1f),
-                            )
-                        }
-                        if (pair.size == 1) {
-                            Spacer(modifier = Modifier.weight(1f))
+            } else {
+                val pagedSnapshots = uiState.pagedSnapshots
+                if (isTwoColCards) {
+                    val snapshotPairs = pagedSnapshots.chunked(2)
+                    items(
+                        items = snapshotPairs,
+                        key = { pair -> "snap_pair_${pair.joinToString("_") { it.id.toString() }}" },
+                    ) { pair ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        ) {
+                            pair.forEach { snapshot ->
+                                SnapshotRowCard(
+                                    snapshot = snapshot,
+                                    onOpenDetails = { viewModel.openSnapshotDetails(snapshot) },
+                                    onShare = { shareSnapshot(snapshot) },
+                                    onDelete = { pendingDeleteSnapshot = snapshot },
+                                    modifier = Modifier.weight(1f),
+                                )
+                            }
+                            if (pair.size == 1) {
+                                Spacer(modifier = Modifier.weight(1f))
+                            }
                         }
                     }
+                } else {
+                    items(
+                        items = pagedSnapshots,
+                        key = { "snap_${it.id}" },
+                    ) { snapshot ->
+                        SnapshotRowCard(
+                            snapshot = snapshot,
+                            onOpenDetails = { viewModel.openSnapshotDetails(snapshot) },
+                            onShare = { shareSnapshot(snapshot) },
+                            onDelete = { pendingDeleteSnapshot = snapshot },
+                        )
+                    }
                 }
-            } else {
-                items(
-                    items = overview.snapshots,
-                    key = { "snap_${it.id}" },
-                ) { snapshot ->
-                    SnapshotRowCard(
-                        snapshot = snapshot,
-                        onOpenDetails = { viewModel.openSnapshotDetails(snapshot) },
-                        onShare = { shareSnapshot(snapshot) },
-                        onDelete = { pendingDeleteSnapshot = snapshot },
+                item(key = "reports_snapshots_pagination_footer") {
+                    ReportsPaginationFooter(
+                        shownCount = pagedSnapshots.size,
+                        totalCount = overview.snapshots.size,
+                        itemLabel = "snapshots",
+                        hasMore = uiState.hasMoreSnapshots,
+                        pageIncrement = ReportsViewModel.SNAPSHOTS_PAGE_SIZE,
+                        onLoadMore = viewModel::loadMoreSnapshots,
+                        buttonTag = "reports_snapshots_load_more_button",
                     )
                 }
             }
@@ -607,6 +650,41 @@ private fun TrendReportCard(
                 color = MaterialTheme.colorScheme.onSurface,
             )
             SecurityTrendChart(points = dailyTrends)
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ReportsPaginationFooter(
+    shownCount: Int,
+    totalCount: Int,
+    itemLabel: String,
+    hasMore: Boolean,
+    pageIncrement: Int,
+    onLoadMore: () -> Unit,
+    buttonTag: String,
+) {
+    FlowRow(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 4.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text(
+            text = "Showing $shownCount of $totalCount $itemLabel",
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.align(Alignment.CenterVertically),
+        )
+        if (hasMore) {
+            OutlinedButton(
+                onClick = onLoadMore,
+                modifier = Modifier.testTag(buttonTag),
+            ) {
+                Text("Load More (+$pageIncrement)")
+            }
         }
     }
 }

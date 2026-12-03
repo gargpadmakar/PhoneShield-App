@@ -5,6 +5,7 @@ import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
+import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
 import com.padmakar.phonesehield.domain.model.SecurityPreferences
@@ -30,6 +31,7 @@ class SecurityPreferencesDataSource @Inject constructor(
         val AUTO_SIREN_ON_FAILED_AUTH = booleanPreferencesKey("auto_siren_on_failed_auth")
         val CHARGER_UNPLUG_ALERT_ENABLED = booleanPreferencesKey("charger_unplug_alert_enabled")
         val TRUSTED_PACKAGES = stringSetPreferencesKey("trusted_packages")
+        val LAST_NETWORK_SWEEP_MILLIS = longPreferencesKey("last_network_sweep_millis")
     }
 
     val preferencesFlow: Flow<SecurityPreferences> = dataStore.data.map { prefs ->
@@ -49,6 +51,7 @@ class SecurityPreferencesDataSource @Inject constructor(
             autoSirenOnFailedAuth = prefs[Keys.AUTO_SIREN_ON_FAILED_AUTH] ?: false,
             chargerUnplugAlertEnabled = prefs[Keys.CHARGER_UNPLUG_ALERT_ENABLED] ?: false,
             trustedPackages = prefs[Keys.TRUSTED_PACKAGES] ?: emptySet(),
+            lastNetworkSweepMillis = prefs[Keys.LAST_NETWORK_SWEEP_MILLIS],
         )
     }
 
@@ -109,6 +112,10 @@ class SecurityPreferencesDataSource @Inject constructor(
                 current - packageName
             }
         }
+    }
+
+    suspend fun setLastNetworkSweepMillis(timestampMillis: Long) {
+        dataStore.edit { it[Keys.LAST_NETWORK_SWEEP_MILLIS] = timestampMillis }
     }
 
     suspend fun resetAllPreferences() {

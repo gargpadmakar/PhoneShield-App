@@ -33,5 +33,7 @@ interface PreferencesRepository {
 
     suspend fun setPackageTrusted(packageName: String, trusted: Boolean)
 
+    suspend fun setLastNetworkSweepMillis(timestampMillis: Long)
+
     suspend fun resetAllPreferences()
 }

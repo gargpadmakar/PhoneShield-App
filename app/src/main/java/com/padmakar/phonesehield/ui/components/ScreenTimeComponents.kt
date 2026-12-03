@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.AccessTime
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
@@ -45,6 +46,7 @@ fun DashboardScreenTimeCard(
     trackedAppsCount: Int,
     unlockCount: Int,
     topApps: List<AppUsageRecord>,
+    onClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val securityColors = LocalSecurityColors.current
@@ -65,8 +67,13 @@ fun DashboardScreenTimeCard(
     }
 
     Card(
+        onClick = { onClick?.invoke() },
+        enabled = onClick != null,
         shape = MaterialTheme.shapes.large,
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.surfaceContainer,
+            disabledContainerColor = MaterialTheme.colorScheme.surfaceContainer,
+        ),
         border = BorderStroke(1.dp, securityColors.cardBorder),
         modifier = modifier
             .fillMaxWidth()
@@ -176,6 +183,26 @@ fun DashboardScreenTimeCard(
                     }
                 }
             }
+
+            if (onClick != null) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "Tap for App Breakdown & Session Log",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                        contentDescription = "Open screen time log",
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+            }
         }
     }
 }
@@ -187,6 +214,7 @@ fun PeriodScreenTimeCard(
     totalScreenTimeMillis: Long,
     dailyPoints: List<DailyScreenTimePoint>,
     topApp: AppUsageRecord?,
+    onClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val securityColors = LocalSecurityColors.current
@@ -197,8 +225,13 @@ fun PeriodScreenTimeCard(
     val trackColor = MaterialTheme.colorScheme.surfaceContainerHigh
 
     Card(
+        onClick = { onClick?.invoke() },
+        enabled = onClick != null,
         shape = MaterialTheme.shapes.large,
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.surfaceContainer,
+            disabledContainerColor = MaterialTheme.colorScheme.surfaceContainer,
+        ),
         border = BorderStroke(1.dp, securityColors.cardBorder),
         modifier = modifier
             .fillMaxWidth()
@@ -329,6 +362,26 @@ fun PeriodScreenTimeCard(
                             }
                         }
                     }
+                }
+            }
+
+            if (onClick != null) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "Open Full App Log",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                        contentDescription = "Open screen time log",
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(18.dp),
+                    )
                 }
             }
         }

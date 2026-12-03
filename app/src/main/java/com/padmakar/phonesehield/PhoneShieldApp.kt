@@ -5,6 +5,7 @@ import androidx.hilt.work.HiltWorkerFactory
 import androidx.work.Configuration
 import com.padmakar.phonesehield.core.notification.PhoneShieldNotificationManager
 import com.padmakar.phonesehield.core.work.DataRetentionWorker
+import com.padmakar.phonesehield.core.work.NetworkBehaviorMonitorWorker
 import dagger.hilt.android.HiltAndroidApp
 import javax.inject.Inject
 
@@ -24,6 +25,7 @@ class PhoneShieldApp : Application(), Configuration.Provider {
         notificationManager.ensureChannelsCreated()
         runCatching {
             DataRetentionWorker.schedulePeriodicCleanup(this)
+            NetworkBehaviorMonitorWorker.schedulePeriodicMonitor(this)
         }
     }
 }

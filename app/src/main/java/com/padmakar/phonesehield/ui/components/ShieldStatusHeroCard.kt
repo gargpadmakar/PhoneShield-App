@@ -66,7 +66,7 @@ fun ShieldStatusHeroCard(
         else -> "Monitoring Stopped"
     }
     val statusSubtitle = when {
-        hasAlert -> "${summary.suspiciousEventsCount} suspicious events • ${summary.unreviewedPhotoCount} unreviewed photos"
+        hasAlert -> "${summary.unacknowledgedSuspiciousCount} unacknowledged alerts • ${summary.unreviewedPhotoCount} unreviewed photos"
         isMonitoringActive && isCameraFgsActive ->
             "Foreground service + front-camera unlock FGS active (subject to Android OS constraints)."
         isMonitoringActive -> "Foreground service listening for Screen ON/OFF and Unlock broadcasts."

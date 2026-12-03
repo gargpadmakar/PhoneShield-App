@@ -37,6 +37,9 @@ sealed interface PhoneShieldRoute {
 
     @Serializable
     data object UserManual : PhoneShieldRoute
+
+    @Serializable
+    data object ScreenTimeDetail : PhoneShieldRoute
 }
 
 enum class TopLevelDestination(

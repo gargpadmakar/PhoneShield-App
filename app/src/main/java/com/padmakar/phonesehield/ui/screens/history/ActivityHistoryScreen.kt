@@ -17,17 +17,23 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Clear
+import androidx.compose.material.icons.filled.DoneAll
 import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.SwapVert
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
@@ -40,7 +46,9 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -49,6 +57,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.flow.distinctUntilChanged
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
@@ -67,6 +76,7 @@ import com.padmakar.phonesehield.ui.components.formatFullSecurityTimestamp
 import com.padmakar.phonesehield.ui.theme.LocalSecurityColors
 import java.io.File
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ActivityHistoryScreen(
     modifier: Modifier = Modifier,
@@ -263,7 +273,23 @@ fun ActivityHistoryScreen(
                     CircularProgressIndicator()
                 }
             } else {
+                val listState = rememberLazyListState()
+                LaunchedEffect(listState, uiState.hasMore, uiState.events.size) {
+                    snapshotFlow {
+                        val lastVisible = listState.layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+                        val totalItems = listState.layoutInfo.totalItemsCount
+                        totalItems > 0 && lastVisible >= totalItems - 3
+                    }
+                        .distinctUntilChanged()
+                        .collect { nearEnd ->
+                            if (nearEnd && uiState.hasMore) {
+                                viewModel.loadMoreEvents()
+                            }
+                        }
+                }
+
                 LazyColumn(
+                    state = listState,
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxWidth(),
@@ -278,6 +304,64 @@ fun ActivityHistoryScreen(
                     if (scrollFiltersWithList) {
                         item(key = "history_filters_inline") {
                             filterChipRows(Modifier.fillMaxWidth())
+                        }
+                    }
+
+                    if (uiState.unacknowledgedAlertsCount > 0) {
+                        item(key = "unacknowledged_alerts_banner") {
+                            Card(
+                                shape = MaterialTheme.shapes.medium,
+                                colors = CardDefaults.cardColors(
+                                    containerColor = securityColors.alertRedContainer.copy(alpha = 0.72f),
+                                ),
+                                border = BorderStroke(1.dp, securityColors.alertRed.copy(alpha = 0.45f)),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("unacknowledged_alerts_banner"),
+                            ) {
+                                FlowRow(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(14.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(end = 8.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.NotificationsActive,
+                                            contentDescription = "Unacknowledged alerts",
+                                            tint = securityColors.alertRed,
+                                        )
+                                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                            Text(
+                                                text = "${uiState.unacknowledgedAlertsCount} unacknowledged alerts",
+                                                style = MaterialTheme.typography.titleSmall,
+                                                color = MaterialTheme.colorScheme.onSurface,
+                                            )
+                                            Text(
+                                                text = "Shown on the Activity tab badge until you acknowledge them.",
+                                                style = MaterialTheme.typography.bodySmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            )
+                                        }
+                                    }
+                                    FilledTonalButton(
+                                        onClick = viewModel::acknowledgeAllSuspicious,
+                                        modifier = Modifier.testTag("acknowledge_all_alerts_button"),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.DoneAll,
+                                            contentDescription = null,
+                                            modifier = Modifier.padding(end = 6.dp),
+                                        )
+                                        Text("Acknowledge All")
+                                    }
+                                }
+                            }
                         }
                     }
 
@@ -305,6 +389,32 @@ fun ActivityHistoryScreen(
                                 onAcknowledge = viewModel::acknowledgeEvent,
                                 onClick = { viewModel.openEventDetails(event.id) },
                             )
+                        }
+
+                        item(key = "history_pagination_footer") {
+                            FlowRow(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(top = 4.dp)
+                                    .testTag("history_pagination_footer"),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                Text(
+                                    text = "Showing ${uiState.events.size} of ${uiState.totalMatchingCount} events",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.align(Alignment.CenterVertically),
+                                )
+                                if (uiState.hasMore) {
+                                    OutlinedButton(
+                                        onClick = viewModel::loadMoreEvents,
+                                        modifier = Modifier.testTag("history_load_more_button"),
+                                    ) {
+                                        Text("Load More (+${ActivityHistoryViewModel.PAGE_SIZE})")
+                                    }
+                                }
+                            }
                         }
                     }
                 }

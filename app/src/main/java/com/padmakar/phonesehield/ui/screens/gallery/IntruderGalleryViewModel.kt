@@ -47,6 +47,7 @@ data class IntruderGalleryUiState(
     val photos: List<IntruderPhoto> = emptyList(),
     val unlockItems: List<UnlockGalleryItem> = emptyList(),
     val selectedFilter: GalleryRecordFilter = GalleryRecordFilter.ALL,
+    val pageLimit: Int = IntruderGalleryViewModel.PAGE_SIZE,
     val hasExplicitConsent: Boolean = false,
     val unlockPhotoMonitoringEnabled: Boolean = false,
     val captureCooldownSeconds: Int = 30,
@@ -71,6 +72,9 @@ data class IntruderGalleryUiState(
                 it.linkedPhoto == null || it.event.captureStatus != CaptureStatus.CAPTURED
             }
         }
+    val totalFilteredCount: Int get() = filteredItems.size
+    val pagedItems: List<UnlockGalleryItem> get() = filteredItems.take(pageLimit)
+    val hasMore: Boolean get() = filteredItems.size > pagedItems.size
 }
 
 @HiltViewModel
@@ -86,6 +90,7 @@ class IntruderGalleryViewModel @Inject constructor(
 
     private val permissionsFlow = MutableStateFlow(permissionChecker.getSnapshot())
     private val selectedFilter = MutableStateFlow(GalleryRecordFilter.ALL)
+    private val pageLimitFlow = MutableStateFlow(PAGE_SIZE)
     private val viewingPhotoId = MutableStateFlow<Long?>(null)
     private val viewingEventId = MutableStateFlow<Long?>(null)
     private val showCameraCapture = MutableStateFlow(false)
@@ -113,9 +118,10 @@ class IntruderGalleryViewModel @Inject constructor(
     val uiState: StateFlow<IntruderGalleryUiState> = combine(
         coreDataFlow,
         runtimeFlagsFlow,
+        pageLimitFlow,
         showCameraCapture,
         statusMessage,
-    ) { core, flags, cameraOpen, message ->
+    ) { core, flags, limit, cameraOpen, message ->
         val photosById = core.photos.associateBy { it.id }
         val photosByEventId = core.photos.filter { it.eventId != null }.associateBy { it.eventId!! }
 
@@ -159,6 +165,7 @@ class IntruderGalleryViewModel @Inject constructor(
             photos = core.photos,
             unlockItems = sortedItems,
             selectedFilter = flags.selectedFilter,
+            pageLimit = limit,
             hasExplicitConsent = core.prefs.intruderCaptureConsent,
             unlockPhotoMonitoringEnabled = core.prefs.unlockPhotoMonitoringEnabled,
             captureCooldownSeconds = core.prefs.captureCooldownSeconds,
@@ -196,7 +203,17 @@ class IntruderGalleryViewModel @Inject constructor(
     }
 
     fun selectFilter(filter: GalleryRecordFilter) {
-        selectedFilter.value = filter
+        if (selectedFilter.value != filter) {
+            selectedFilter.value = filter
+            pageLimitFlow.value = PAGE_SIZE
+        }
+    }
+
+    fun loadMoreItems() {
+        val total = uiState.value.totalFilteredCount
+        if (pageLimitFlow.value < total) {
+            pageLimitFlow.value += PAGE_SIZE
+        }
     }
 
     fun setExplicitConsent(granted: Boolean) {
@@ -385,4 +402,8 @@ class IntruderGalleryViewModel @Inject constructor(
         val viewingPhotoId: Long?,
         val viewingEventId: Long?,
     )
+
+    companion object {
+        const val PAGE_SIZE = 12
+    }
 }

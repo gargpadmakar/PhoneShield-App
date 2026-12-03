@@ -34,6 +34,30 @@ class ObserveActivityHistoryUseCase @Inject constructor(
         dateRange = dateRange,
         sortOrder = sortOrder,
     )
+
+    fun observePaged(
+        eventType: EventType? = null,
+        searchQuery: String = "",
+        dateRange: DateRangeFilter = DateRangeFilter.ALL_TIME,
+        sortOrder: SortOrder = SortOrder.NEWEST_FIRST,
+        limit: Int = 25,
+    ): Flow<List<SecurityEvent>> = securityRepository.observeFilteredEventsPaged(
+        eventType = eventType,
+        searchQuery = searchQuery,
+        dateRange = dateRange,
+        sortOrder = sortOrder,
+        limit = limit,
+    )
+
+    fun observeCount(
+        eventType: EventType? = null,
+        searchQuery: String = "",
+        dateRange: DateRangeFilter = DateRangeFilter.ALL_TIME,
+    ): Flow<Int> = securityRepository.observeFilteredEventsCount(
+        eventType = eventType,
+        searchQuery = searchQuery,
+        dateRange = dateRange,
+    )
 }
 
 class ObserveIntruderGalleryUseCase @Inject constructor(

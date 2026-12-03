@@ -5,17 +5,22 @@ import com.padmakar.phonesehield.data.local.PhoneShieldDatabase
 import com.padmakar.phonesehield.data.local.dao.AppUsageRecordDao
 import com.padmakar.phonesehield.data.local.dao.IntruderPhotoDao
 import com.padmakar.phonesehield.data.local.dao.MonitoringConfigurationDao
+import com.padmakar.phonesehield.data.local.dao.NetworkTelemetryDao
 import com.padmakar.phonesehield.data.local.dao.SecurityEventDao
 import com.padmakar.phonesehield.data.local.dao.SecurityReportDao
 import com.padmakar.phonesehield.data.local.entity.MonitoringConfigurationEntity
 import com.padmakar.phonesehield.data.local.entity.SecurityReportEntity
 import com.padmakar.phonesehield.data.mapper.toDomain
 import com.padmakar.phonesehield.data.mapper.toEntity
+import com.padmakar.phonesehield.domain.model.AppNetworkBaseline
 import com.padmakar.phonesehield.domain.model.AppUsageRecord
 import com.padmakar.phonesehield.domain.model.DateRangeFilter
 import com.padmakar.phonesehield.domain.model.EventType
 import com.padmakar.phonesehield.domain.model.IntruderPhoto
 import com.padmakar.phonesehield.domain.model.MonitoringConfiguration
+import com.padmakar.phonesehield.domain.model.NetworkAnomaly
+import com.padmakar.phonesehield.domain.model.NetworkDataSample
+import com.padmakar.phonesehield.domain.model.NetworkGuardSummary
 import com.padmakar.phonesehield.domain.model.ReportPeriod
 import com.padmakar.phonesehield.domain.model.SecurityEvent
 import com.padmakar.phonesehield.domain.model.SecurityReportSnapshot
@@ -36,6 +41,7 @@ class SecurityRepositoryImpl @Inject constructor(
     private val appUsageRecordDao: AppUsageRecordDao,
     private val monitoringConfigurationDao: MonitoringConfigurationDao,
     private val securityReportDao: SecurityReportDao,
+    private val networkTelemetryDao: NetworkTelemetryDao,
 ) : SecurityRepository {
 
     override fun observeSecuritySummary(): Flow<SecuritySummary> {
@@ -51,6 +57,7 @@ class SecurityRepositoryImpl @Inject constructor(
 
         val countsPartB = combine(
             securityEventDao.observeSuspiciousEventsCount(),
+            securityEventDao.observeUnacknowledgedSuspiciousEventsCount(),
             intruderPhotoDao.observeTotalPhotosCount(),
             intruderPhotoDao.observeUnreviewedPhotosCount(),
             securityReportDao.observeTotalReportsCount(),
@@ -59,12 +66,13 @@ class SecurityRepositoryImpl @Inject constructor(
         ) { arr ->
             @Suppress("UNCHECKED_CAST")
             val suspicious = arr[0] as Int
-            val totalPhotos = arr[1] as Int
-            val unreviewedPhotos = arr[2] as Int
-            val reports = arr[3] as Int
-            val latestSuspicious = (arr[4] as? com.padmakar.phonesehield.data.local.entity.SecurityEventEntity)?.toDomain()
-            val latestTimestamp = arr[5] as Long?
-            VaultCountsPart(suspicious, totalPhotos, unreviewedPhotos, reports, latestSuspicious, latestTimestamp)
+            val unacknowledged = arr[1] as Int
+            val totalPhotos = arr[2] as Int
+            val unreviewedPhotos = arr[3] as Int
+            val reports = arr[4] as Int
+            val latestSuspicious = (arr[5] as? com.padmakar.phonesehield.data.local.entity.SecurityEventEntity)?.toDomain()
+            val latestTimestamp = arr[6] as Long?
+            VaultCountsPart(suspicious, unacknowledged, totalPhotos, unreviewedPhotos, reports, latestSuspicious, latestTimestamp)
         }
 
         return combine(countsPartA, countsPartB) { a, b ->
@@ -75,6 +83,7 @@ class SecurityRepositoryImpl @Inject constructor(
                 screenOnCount = a.screenOn,
                 screenOffCount = a.screenOff,
                 suspiciousEventsCount = b.suspicious,
+                unacknowledgedSuspiciousCount = b.unacknowledged,
                 intruderPhotoCount = b.totalPhotos,
                 unreviewedPhotoCount = b.unreviewedPhotos,
                 totalReportsCount = b.reports,
@@ -93,20 +102,51 @@ class SecurityRepositoryImpl @Inject constructor(
         dateRange: DateRangeFilter,
         sortOrder: SortOrder,
     ): Flow<List<SecurityEvent>> {
-        val zone = ZoneId.systemDefault()
-        val today = LocalDate.now(zone)
-        val sinceMillis = when (dateRange) {
-            DateRangeFilter.ALL_TIME -> 0L
-            DateRangeFilter.TODAY -> today.atStartOfDay(zone).toInstant().toEpochMilli()
-            DateRangeFilter.LAST_7_DAYS -> today.minusDays(6).atStartOfDay(zone).toInstant().toEpochMilli()
-            DateRangeFilter.LAST_30_DAYS -> today.minusDays(29).atStartOfDay(zone).toInstant().toEpochMilli()
-        }
+        val sinceMillis = computeSinceMillis(dateRange)
         return securityEventDao.observeFilteredEvents(
             eventType = eventType,
             query = searchQuery.trim(),
             sinceMillis = sinceMillis,
             newestFirst = sortOrder == SortOrder.NEWEST_FIRST,
         ).map { list -> list.map { it.toDomain() } }
+    }
+
+    override fun observeFilteredEventsPaged(
+        eventType: EventType?,
+        searchQuery: String,
+        dateRange: DateRangeFilter,
+        sortOrder: SortOrder,
+        limit: Int,
+    ): Flow<List<SecurityEvent>> {
+        val sinceMillis = computeSinceMillis(dateRange)
+        return securityEventDao.observeFilteredEventsPaged(
+            eventType = eventType,
+            query = searchQuery.trim(),
+            sinceMillis = sinceMillis,
+            newestFirst = sortOrder == SortOrder.NEWEST_FIRST,
+            limit = limit.coerceAtLeast(1),
+        ).map { list -> list.map { it.toDomain() } }
+    }
+
+    override fun observeFilteredEventsCount(
+        eventType: EventType?,
+        searchQuery: String,
+        dateRange: DateRangeFilter,
+    ): Flow<Int> = securityEventDao.observeFilteredEventsCount(
+        eventType = eventType,
+        query = searchQuery.trim(),
+        sinceMillis = computeSinceMillis(dateRange),
+    )
+
+    private fun computeSinceMillis(dateRange: DateRangeFilter): Long {
+        val zone = ZoneId.systemDefault()
+        val today = LocalDate.now(zone)
+        return when (dateRange) {
+            DateRangeFilter.ALL_TIME -> 0L
+            DateRangeFilter.TODAY -> today.atStartOfDay(zone).toInstant().toEpochMilli()
+            DateRangeFilter.LAST_7_DAYS -> today.minusDays(6).atStartOfDay(zone).toInstant().toEpochMilli()
+            DateRangeFilter.LAST_30_DAYS -> today.minusDays(29).atStartOfDay(zone).toInstant().toEpochMilli()
+        }
     }
 
     override fun observeEventsSince(sinceMillis: Long): Flow<List<SecurityEvent>> =
@@ -221,6 +261,10 @@ class SecurityRepositoryImpl @Inject constructor(
 
     override suspend fun acknowledgeEvent(eventId: Long) {
         securityEventDao.acknowledgeEvent(eventId)
+    }
+
+    override suspend fun acknowledgeAllSuspiciousEvents() {
+        securityEventDao.acknowledgeAllSuspiciousEvents()
     }
 
     override suspend fun markPhotoReviewed(photoId: Long) {
@@ -358,6 +402,8 @@ class SecurityRepositoryImpl @Inject constructor(
         intruderPhotoDao.deletePhotosOlderThan(cutoffMillis)
         securityEventDao.deleteEventsOlderThan(cutoffMillis)
         appUsageRecordDao.deleteRecordsOlderThan(cutoffEpochDay)
+        networkTelemetryDao.deleteSamplesOlderThan(cutoffMillis)
+        networkTelemetryDao.deleteOldAcknowledgedAnomalies(cutoffMillis)
         expiredPaths
     }
 
@@ -376,7 +422,75 @@ class SecurityRepositoryImpl @Inject constructor(
         appUsageRecordDao.clearAllUsageRecords()
         securityReportDao.clearAllReports()
         monitoringConfigurationDao.clearConfig()
+        networkTelemetryDao.clearAllBaselines()
+        networkTelemetryDao.clearAllSamples()
+        networkTelemetryDao.clearAllAnomalies()
         paths
+    }
+
+    override fun observeNetworkBaselines(): Flow<List<AppNetworkBaseline>> =
+        networkTelemetryDao.observeAllBaselines().map { list -> list.map { it.toDomain() } }
+
+    override fun observeNetworkSamplesForPackage(packageName: String): Flow<List<NetworkDataSample>> =
+        networkTelemetryDao.observeSamplesForPackage(packageName).map { list -> list.map { it.toDomain() } }
+
+    override fun observeNetworkAnomalies(): Flow<List<NetworkAnomaly>> =
+        networkTelemetryDao.observeAllAnomalies().map { list -> list.map { it.toDomain() } }
+
+    override fun observeNetworkGuardSummary(lastSweepMillisFlow: Flow<Long?>): Flow<NetworkGuardSummary> =
+        combine(
+            networkTelemetryDao.observeAllBaselines(),
+            networkTelemetryDao.observeUnacknowledgedAnomaliesCount(),
+            lastSweepMillisFlow,
+        ) { baselines, unackAnomalies, lastSweepMillis ->
+            val maxDays = baselines.maxOfOrNull { it.distinctDaysCount } ?: 0
+            val baselinedCount = baselines.count {
+                it.distinctDaysCount >= AppNetworkBaseline.REQUIRED_LEARNING_DAYS &&
+                    it.sampleCount >= AppNetworkBaseline.MIN_SAMPLES_FOR_BASELINE
+            }
+            NetworkGuardSummary(
+                monitoredAppsCount = baselines.size,
+                baselinedAppsCount = baselinedCount,
+                learningProgressDays = maxDays.coerceAtMost(AppNetworkBaseline.REQUIRED_LEARNING_DAYS),
+                requiredLearningDays = AppNetworkBaseline.REQUIRED_LEARNING_DAYS,
+                totalSamplesCollected = baselines.sumOf { it.sampleCount },
+                unacknowledgedAnomaliesCount = unackAnomalies,
+                lastSweepMillis = lastSweepMillis,
+            )
+        }
+
+    override suspend fun getNetworkBaselines(): List<AppNetworkBaseline> =
+        networkTelemetryDao.getAllBaselines().map { it.toDomain() }
+
+    override suspend fun getLatestAnomalyTimestampForPackage(packageName: String): Long? =
+        networkTelemetryDao.getLatestAnomalyTimestampForPackage(packageName)
+
+    override suspend fun saveNetworkSweepResults(
+        baselines: List<AppNetworkBaseline>,
+        samples: List<NetworkDataSample>,
+        anomalies: List<NetworkAnomaly>,
+    ) = database.withTransaction {
+        if (baselines.isNotEmpty()) {
+            networkTelemetryDao.upsertBaselines(baselines.map { it.toEntity() })
+        }
+        if (samples.isNotEmpty()) {
+            networkTelemetryDao.insertSamples(samples.map { it.toEntity() })
+        }
+        if (anomalies.isNotEmpty()) {
+            networkTelemetryDao.insertAnomalies(anomalies.map { it.toEntity() })
+        }
+    }
+
+    override suspend fun setNetworkPackageAllowlisted(packageName: String, allowlisted: Boolean) {
+        networkTelemetryDao.setPackageAllowlisted(packageName, allowlisted)
+    }
+
+    override suspend fun acknowledgeNetworkAnomaly(anomalyId: Long) {
+        networkTelemetryDao.acknowledgeAnomaly(anomalyId)
+    }
+
+    override suspend fun acknowledgeAllNetworkAnomalies() {
+        networkTelemetryDao.acknowledgeAllAnomalies()
     }
 
     private data class EventCountsPart(
@@ -389,6 +503,7 @@ class SecurityRepositoryImpl @Inject constructor(
 
     private data class VaultCountsPart(
         val suspicious: Int,
+        val unacknowledged: Int,
         val totalPhotos: Int,
         val unreviewedPhotos: Int,
         val reports: Int,

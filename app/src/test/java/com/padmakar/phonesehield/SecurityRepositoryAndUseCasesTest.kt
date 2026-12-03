@@ -1,5 +1,6 @@
 package com.padmakar.phonesehield
 
+import com.padmakar.phonesehield.domain.model.AppNetworkBaseline
 import com.padmakar.phonesehield.domain.model.AppUsageRecord
 import com.padmakar.phonesehield.domain.model.CameraMonitoringAvailability
 import com.padmakar.phonesehield.domain.model.CaptureStatus
@@ -10,6 +11,9 @@ import com.padmakar.phonesehield.domain.model.EventType
 import com.padmakar.phonesehield.domain.model.IntruderPhoto
 import com.padmakar.phonesehield.domain.model.ModuleReadinessState
 import com.padmakar.phonesehield.domain.model.MonitoringConfiguration
+import com.padmakar.phonesehield.domain.model.NetworkAnomaly
+import com.padmakar.phonesehield.domain.model.NetworkDataSample
+import com.padmakar.phonesehield.domain.model.NetworkGuardSummary
 import com.padmakar.phonesehield.domain.model.PermissionReadinessSnapshot
 import com.padmakar.phonesehield.domain.model.ReportPeriod
 import com.padmakar.phonesehield.domain.model.SecurityEvent
@@ -45,9 +49,14 @@ class FakeSecurityRepository : SecurityRepository {
     val usageFlow = MutableStateFlow<List<AppUsageRecord>>(emptyList())
     val configFlow = MutableStateFlow(MonitoringConfiguration())
     val reportsFlow = MutableStateFlow<List<SecurityReportSnapshot>>(emptyList())
+    val networkBaselinesFlow = MutableStateFlow<List<AppNetworkBaseline>>(emptyList())
+    val networkSamplesFlow = MutableStateFlow<List<NetworkDataSample>>(emptyList())
+    val networkAnomaliesFlow = MutableStateFlow<List<NetworkAnomaly>>(emptyList())
     private var nextEventId = 1L
     private var nextPhotoId = 1L
     private var nextReportId = 1L
+    private var nextSampleId = 1L
+    private var nextAnomalyId = 1L
 
     override fun observeSecuritySummary(): Flow<SecuritySummary> =
         eventsFlow.map { events ->
@@ -59,6 +68,7 @@ class FakeSecurityRepository : SecurityRepository {
                 screenOnCount = events.count { it.eventType == EventType.SCREEN_ON },
                 screenOffCount = events.count { it.eventType == EventType.SCREEN_OFF },
                 suspiciousEventsCount = events.count { it.isSuspicious },
+                unacknowledgedSuspiciousCount = events.count { it.isSuspicious && !it.isAcknowledged },
                 intruderPhotoCount = photos.size,
                 unreviewedPhotoCount = photos.count { !it.isReviewed },
                 totalReportsCount = reportsFlow.value.size,
@@ -183,6 +193,12 @@ class FakeSecurityRepository : SecurityRepository {
     override suspend fun acknowledgeEvent(eventId: Long) {
         eventsFlow.value = eventsFlow.value.map {
             if (it.id == eventId) it.copy(isAcknowledged = true) else it
+        }
+    }
+
+    override suspend fun acknowledgeAllSuspiciousEvents() {
+        eventsFlow.value = eventsFlow.value.map {
+            if (it.isSuspicious && !it.isAcknowledged) it.copy(isAcknowledged = true) else it
         }
     }
 
@@ -334,7 +350,75 @@ class FakeSecurityRepository : SecurityRepository {
         usageFlow.value = emptyList()
         reportsFlow.value = emptyList()
         configFlow.value = MonitoringConfiguration()
+        networkBaselinesFlow.value = emptyList()
+        networkSamplesFlow.value = emptyList()
+        networkAnomaliesFlow.value = emptyList()
         return paths
+    }
+
+    override fun observeNetworkBaselines(): Flow<List<AppNetworkBaseline>> = networkBaselinesFlow
+
+    override fun observeNetworkSamplesForPackage(packageName: String): Flow<List<NetworkDataSample>> =
+        networkSamplesFlow.map { list ->
+            list.filter { it.packageName == packageName }.sortedByDescending { it.windowEndMillis }
+        }
+
+    override fun observeNetworkAnomalies(): Flow<List<NetworkAnomaly>> =
+        networkAnomaliesFlow.map { list -> list.sortedByDescending { it.detectedAtMillis } }
+
+    override fun observeNetworkGuardSummary(lastSweepMillisFlow: Flow<Long?>): Flow<NetworkGuardSummary> =
+        kotlinx.coroutines.flow.combine(
+            networkBaselinesFlow,
+            networkAnomaliesFlow,
+            lastSweepMillisFlow,
+        ) { baselines, anomalies, lastSweep ->
+            NetworkGuardSummary(
+                monitoredAppsCount = baselines.size,
+                baselinedAppsCount = baselines.count { it.isBaselineReady },
+                learningProgressDays = (baselines.maxOfOrNull { it.distinctDaysCount } ?: 0)
+                    .coerceAtMost(AppNetworkBaseline.REQUIRED_LEARNING_DAYS),
+                requiredLearningDays = AppNetworkBaseline.REQUIRED_LEARNING_DAYS,
+                totalSamplesCollected = baselines.sumOf { it.sampleCount },
+                unacknowledgedAnomaliesCount = anomalies.count { !it.isAcknowledged },
+                lastSweepMillis = lastSweep,
+            )
+        }
+
+    override suspend fun getNetworkBaselines(): List<AppNetworkBaseline> = networkBaselinesFlow.value
+
+    override suspend fun getLatestAnomalyTimestampForPackage(packageName: String): Long? =
+        networkAnomaliesFlow.value.filter { it.packageName == packageName }.maxOfOrNull { it.detectedAtMillis }
+
+    override suspend fun saveNetworkSweepResults(
+        baselines: List<AppNetworkBaseline>,
+        samples: List<NetworkDataSample>,
+        anomalies: List<NetworkAnomaly>,
+    ) {
+        val byPkg = networkBaselinesFlow.value.associateBy { it.packageName }.toMutableMap()
+        baselines.forEach { byPkg[it.packageName] = it }
+        networkBaselinesFlow.value = byPkg.values.toList()
+        networkSamplesFlow.value = networkSamplesFlow.value + samples.map {
+            if (it.id == 0L) it.copy(id = nextSampleId++) else it
+        }
+        networkAnomaliesFlow.value = networkAnomaliesFlow.value + anomalies.map {
+            if (it.id == 0L) it.copy(id = nextAnomalyId++) else it
+        }
+    }
+
+    override suspend fun setNetworkPackageAllowlisted(packageName: String, allowlisted: Boolean) {
+        networkBaselinesFlow.value = networkBaselinesFlow.value.map {
+            if (it.packageName == packageName) it.copy(isAllowlisted = allowlisted) else it
+        }
+    }
+
+    override suspend fun acknowledgeNetworkAnomaly(anomalyId: Long) {
+        networkAnomaliesFlow.value = networkAnomaliesFlow.value.map {
+            if (it.id == anomalyId) it.copy(isAcknowledged = true) else it
+        }
+    }
+
+    override suspend fun acknowledgeAllNetworkAnomalies() {
+        networkAnomaliesFlow.value = networkAnomaliesFlow.value.map { it.copy(isAcknowledged = true) }
     }
 }
 
@@ -396,6 +480,10 @@ class FakePreferencesRepository : PreferencesRepository {
         prefsFlow.value = prefsFlow.value.copy(
             trustedPackages = if (trusted) current + packageName else current - packageName,
         )
+    }
+
+    override suspend fun setLastNetworkSweepMillis(timestampMillis: Long) {
+        prefsFlow.value = prefsFlow.value.copy(lastNetworkSweepMillis = timestampMillis)
     }
 
     override suspend fun resetAllPreferences() {
@@ -734,5 +822,55 @@ class SecurityRepositoryAndUseCasesTest {
         assertEquals(0, securityRepo.photosFlow.value.size)
         assertEquals(1, securityRepo.eventsFlow.value.size)
         assertTrue(securityRepo.eventsFlow.value.first().title == "Recent Unlock")
+    }
+
+    @Test
+    fun `acknowledging individual or all suspicious alerts clears unacknowledged badge count while keeping history`() = runTest {
+        val securityRepo = FakeSecurityRepository()
+        val now = System.currentTimeMillis()
+        val id1 = securityRepo.recordSecurityEvent(
+            SecurityEvent(
+                title = "Failed Auth 1",
+                description = "Wrong PIN",
+                eventType = EventType.FAILED_AUTH,
+                severity = EventSeverity.HIGH,
+                sourceModule = "DeviceAdminReceiver",
+                timestampMillis = now - 2_000L,
+            )
+        )
+        securityRepo.recordSecurityEvent(
+            SecurityEvent(
+                title = "Charger Disconnected",
+                description = "Unplugged while armed",
+                eventType = EventType.CHARGER_DISCONNECTED,
+                severity = EventSeverity.HIGH,
+                sourceModule = "MonitoringService",
+                timestampMillis = now - 1_000L,
+            )
+        )
+        securityRepo.recordSecurityEvent(
+            SecurityEvent(
+                title = "Normal Unlock",
+                description = "User present",
+                eventType = EventType.DEVICE_UNLOCK,
+                severity = EventSeverity.INFO,
+                sourceModule = "ScreenAndUnlockReceiver",
+                timestampMillis = now,
+            )
+        )
+
+        val initial = securityRepo.observeSecuritySummary().first()
+        assertEquals(2, initial.suspiciousEventsCount)
+        assertEquals(2, initial.unacknowledgedSuspiciousCount)
+
+        securityRepo.acknowledgeEvent(id1)
+        val afterOne = securityRepo.observeSecuritySummary().first()
+        assertEquals(2, afterOne.suspiciousEventsCount)
+        assertEquals(1, afterOne.unacknowledgedSuspiciousCount)
+
+        securityRepo.acknowledgeAllSuspiciousEvents()
+        val afterAll = securityRepo.observeSecuritySummary().first()
+        assertEquals(2, afterAll.suspiciousEventsCount)
+        assertEquals(0, afterAll.unacknowledgedSuspiciousCount)
     }
 }

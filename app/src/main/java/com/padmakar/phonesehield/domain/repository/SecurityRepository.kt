@@ -1,16 +1,22 @@
 package com.padmakar.phonesehield.domain.repository
 
+import com.padmakar.phonesehield.domain.model.AppNetworkBaseline
 import com.padmakar.phonesehield.domain.model.AppUsageRecord
 import com.padmakar.phonesehield.domain.model.DateRangeFilter
 import com.padmakar.phonesehield.domain.model.EventType
 import com.padmakar.phonesehield.domain.model.IntruderPhoto
 import com.padmakar.phonesehield.domain.model.MonitoringConfiguration
+import com.padmakar.phonesehield.domain.model.NetworkAnomaly
+import com.padmakar.phonesehield.domain.model.NetworkDataSample
+import com.padmakar.phonesehield.domain.model.NetworkGuardSummary
 import com.padmakar.phonesehield.domain.model.ReportPeriod
 import com.padmakar.phonesehield.domain.model.SecurityEvent
 import com.padmakar.phonesehield.domain.model.SecurityReportSnapshot
 import com.padmakar.phonesehield.domain.model.SecuritySummary
 import com.padmakar.phonesehield.domain.model.SortOrder
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 
 interface SecurityRepository {
     fun observeSecuritySummary(): Flow<SecuritySummary>
@@ -23,6 +29,30 @@ interface SecurityRepository {
         dateRange: DateRangeFilter = DateRangeFilter.ALL_TIME,
         sortOrder: SortOrder = SortOrder.NEWEST_FIRST,
     ): Flow<List<SecurityEvent>>
+
+    fun observeFilteredEventsPaged(
+        eventType: EventType? = null,
+        searchQuery: String = "",
+        dateRange: DateRangeFilter = DateRangeFilter.ALL_TIME,
+        sortOrder: SortOrder = SortOrder.NEWEST_FIRST,
+        limit: Int = 25,
+    ): Flow<List<SecurityEvent>> = observeFilteredEvents(
+        eventType = eventType,
+        searchQuery = searchQuery,
+        dateRange = dateRange,
+        sortOrder = sortOrder,
+    ).map { it.take(limit) }
+
+    fun observeFilteredEventsCount(
+        eventType: EventType? = null,
+        searchQuery: String = "",
+        dateRange: DateRangeFilter = DateRangeFilter.ALL_TIME,
+    ): Flow<Int> = observeFilteredEvents(
+        eventType = eventType,
+        searchQuery = searchQuery,
+        dateRange = dateRange,
+        sortOrder = SortOrder.NEWEST_FIRST,
+    ).map { it.size }
 
     fun observeEventsSince(sinceMillis: Long): Flow<List<SecurityEvent>>
 
@@ -61,6 +91,8 @@ interface SecurityRepository {
 
     suspend fun acknowledgeEvent(eventId: Long)
 
+    suspend fun acknowledgeAllSuspiciousEvents() {}
+
     suspend fun markPhotoReviewed(photoId: Long)
 
     suspend fun deleteIntruderPhoto(photoId: Long): String?
@@ -84,4 +116,29 @@ interface SecurityRepository {
     suspend fun clearAllReports()
 
     suspend fun clearAllAppData(): List<String>
+
+    fun observeNetworkBaselines(): Flow<List<AppNetworkBaseline>> = flowOf(emptyList())
+
+    fun observeNetworkSamplesForPackage(packageName: String): Flow<List<NetworkDataSample>> = flowOf(emptyList())
+
+    fun observeNetworkAnomalies(): Flow<List<NetworkAnomaly>> = flowOf(emptyList())
+
+    fun observeNetworkGuardSummary(lastSweepMillisFlow: Flow<Long?> = flowOf(null)): Flow<NetworkGuardSummary> =
+        flowOf(NetworkGuardSummary())
+
+    suspend fun getNetworkBaselines(): List<AppNetworkBaseline> = emptyList()
+
+    suspend fun getLatestAnomalyTimestampForPackage(packageName: String): Long? = null
+
+    suspend fun saveNetworkSweepResults(
+        baselines: List<AppNetworkBaseline>,
+        samples: List<NetworkDataSample>,
+        anomalies: List<NetworkAnomaly>,
+    ) {}
+
+    suspend fun setNetworkPackageAllowlisted(packageName: String, allowlisted: Boolean) {}
+
+    suspend fun acknowledgeNetworkAnomaly(anomalyId: Long) {}
+
+    suspend fun acknowledgeAllNetworkAnomalies() {}
 }

@@ -4,6 +4,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.padmakar.phonesehield.core.security.PermissionStatusChecker
 import com.padmakar.phonesehield.core.usage.UsageStatsReader
+import com.padmakar.phonesehield.domain.model.AppUsageRecord
 import com.padmakar.phonesehield.domain.model.ReportPeriod
 import com.padmakar.phonesehield.domain.model.SecurityReportSnapshot
 import com.padmakar.phonesehield.domain.model.SecuritySummary
@@ -41,12 +42,26 @@ data class ReportsUiState(
         photos = emptyList(),
         snapshots = emptyList(),
     ),
+    val usageLimit: Int = ReportsViewModel.USAGE_PAGE_SIZE,
+    val snapshotsLimit: Int = ReportsViewModel.SNAPSHOTS_PAGE_SIZE,
     val hasUsageAccess: Boolean = false,
     val isSaving: Boolean = false,
     val isLoading: Boolean = true,
     val selectedSnapshot: SecurityReportSnapshot? = null,
     val statusMessage: String? = null,
-)
+) {
+    val pagedAppUsage: List<AppUsageRecord>
+        get() = overview.appUsage.take(usageLimit)
+
+    val hasMoreAppUsage: Boolean
+        get() = overview.appUsage.size > pagedAppUsage.size
+
+    val pagedSnapshots: List<SecurityReportSnapshot>
+        get() = overview.snapshots.take(snapshotsLimit)
+
+    val hasMoreSnapshots: Boolean
+        get() = overview.snapshots.size > pagedSnapshots.size
+}
 
 @OptIn(ExperimentalCoroutinesApi::class)
 @HiltViewModel
@@ -64,23 +79,34 @@ class ReportsViewModel @Inject constructor(
     private val isSaving = MutableStateFlow(false)
     private val selectedSnapshot = MutableStateFlow<SecurityReportSnapshot?>(null)
     private val statusMessage = MutableStateFlow<String?>(null)
+    private val usageLimitFlow = MutableStateFlow(USAGE_PAGE_SIZE)
+    private val snapshotsLimitFlow = MutableStateFlow(SNAPSHOTS_PAGE_SIZE)
+
+    private val limitsAndFlagsFlow = combine(
+        hasUsageAccess,
+        isSaving,
+        selectedSnapshot,
+        statusMessage,
+        combine(usageLimitFlow, snapshotsLimitFlow) { uLimit, sLimit -> uLimit to sLimit },
+    ) { usageGranted, saving, selected, message, limits ->
+        ReportsUiControls(usageGranted, saving, selected, message, limits.first, limits.second)
+    }
 
     val uiState: StateFlow<ReportsUiState> = selectedPeriod.flatMapLatest { period ->
         combine(
             observeReports(period),
-            hasUsageAccess,
-            isSaving,
-            selectedSnapshot,
-            statusMessage,
-        ) { overview, usageGranted, saving, selected, message ->
+            limitsAndFlagsFlow,
+        ) { overview, controls ->
             ReportsUiState(
                 selectedPeriod = period,
                 overview = overview,
-                hasUsageAccess = usageGranted,
-                isSaving = saving,
+                usageLimit = controls.usageLimit,
+                snapshotsLimit = controls.snapshotsLimit,
+                hasUsageAccess = controls.hasUsageAccess,
+                isSaving = controls.isSaving,
                 isLoading = false,
-                selectedSnapshot = selected,
-                statusMessage = message,
+                selectedSnapshot = controls.selectedSnapshot,
+                statusMessage = controls.statusMessage,
             )
         }
     }.stateIn(
@@ -94,8 +120,25 @@ class ReportsViewModel @Inject constructor(
     }
 
     fun selectPeriod(period: ReportPeriod) {
-        selectedPeriod.value = period
+        if (selectedPeriod.value != period) {
+            selectedPeriod.value = period
+            usageLimitFlow.value = USAGE_PAGE_SIZE
+        }
         refreshUsageStats()
+    }
+
+    fun loadMoreAppUsage() {
+        val total = uiState.value.overview.appUsage.size
+        if (usageLimitFlow.value < total) {
+            usageLimitFlow.value += USAGE_PAGE_SIZE
+        }
+    }
+
+    fun loadMoreSnapshots() {
+        val total = uiState.value.overview.snapshots.size
+        if (snapshotsLimitFlow.value < total) {
+            snapshotsLimitFlow.value += SNAPSHOTS_PAGE_SIZE
+        }
     }
 
     fun refreshUsageStats() {
@@ -193,5 +236,19 @@ class ReportsViewModel @Inject constructor(
                 appendLine("Notes: ${snapshot.summaryNotes}")
             }
         }
+    }
+
+    private data class ReportsUiControls(
+        val hasUsageAccess: Boolean,
+        val isSaving: Boolean,
+        val selectedSnapshot: SecurityReportSnapshot?,
+        val statusMessage: String?,
+        val usageLimit: Int,
+        val snapshotsLimit: Int,
+    )
+
+    companion object {
+        const val USAGE_PAGE_SIZE = 10
+        const val SNAPSHOTS_PAGE_SIZE = 10
     }
 }

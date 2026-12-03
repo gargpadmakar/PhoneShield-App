@@ -1,12 +1,35 @@
 package com.padmakar.phonesehield
 
+import com.padmakar.phonesehield.domain.model.AppNetworkBaseline
+import com.padmakar.phonesehield.domain.model.AppUsageRecord
+import com.padmakar.phonesehield.domain.model.CaptureStatus
+import com.padmakar.phonesehield.domain.model.EdrFinding
+import com.padmakar.phonesehield.domain.model.EdrFindingCategory
+import com.padmakar.phonesehield.domain.model.EdrSweepReport
 import com.padmakar.phonesehield.domain.model.EventSeverity
 import com.padmakar.phonesehield.domain.model.EventType
+import com.padmakar.phonesehield.domain.model.InstalledAppRiskItem
+import com.padmakar.phonesehield.domain.model.IntruderPhoto
+import com.padmakar.phonesehield.domain.model.ReportPeriod
 import com.padmakar.phonesehield.domain.model.SecurityEvent
+import com.padmakar.phonesehield.domain.model.SecurityReportSnapshot
+import com.padmakar.phonesehield.domain.model.SecuritySummary
 import com.padmakar.phonesehield.domain.model.SortOrder
 import com.padmakar.phonesehield.domain.model.ThemeMode
+import com.padmakar.phonesehield.domain.model.ThreatSeverity
 import com.padmakar.phonesehield.domain.usecase.ObserveActivityHistoryUseCase
+import com.padmakar.phonesehield.domain.usecase.ReportsOverview
+import com.padmakar.phonesehield.ui.screens.edr.AppRiskFilter
+import com.padmakar.phonesehield.ui.screens.edr.DataGuardFilter
+import com.padmakar.phonesehield.ui.screens.edr.EdrUiState
+import com.padmakar.phonesehield.ui.screens.edr.EdrViewModel
+import com.padmakar.phonesehield.ui.screens.gallery.GalleryRecordFilter
+import com.padmakar.phonesehield.ui.screens.gallery.IntruderGalleryUiState
+import com.padmakar.phonesehield.ui.screens.gallery.IntruderGalleryViewModel
+import com.padmakar.phonesehield.ui.screens.gallery.UnlockGalleryItem
 import com.padmakar.phonesehield.ui.screens.history.ActivityHistoryViewModel
+import com.padmakar.phonesehield.ui.screens.reports.ReportsUiState
+import com.padmakar.phonesehield.ui.screens.reports.ReportsViewModel
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.first
@@ -163,5 +186,232 @@ class ViewModelUnitTest {
         assertEquals(false, mainViewModel.shellState.value.isBiometricUnlocked)
 
         job.cancel()
+    }
+
+    @Test
+    fun `activity history viewmodel paginates events by 25, resets on filter, and clears unacknowledged alerts`() = runTest {
+        val repo = FakeSecurityRepository()
+        val now = System.currentTimeMillis()
+        repeat(30) { index ->
+            repo.recordSecurityEvent(
+                SecurityEvent(
+                    title = if (index % 2 == 0) "Failed Auth #$index" else "Unlock #$index",
+                    description = "Event $index",
+                    eventType = if (index % 2 == 0) EventType.FAILED_AUTH else EventType.DEVICE_UNLOCK,
+                    severity = if (index % 2 == 0) EventSeverity.HIGH else EventSeverity.INFO,
+                    sourceModule = "Test",
+                    timestampMillis = now + index * 1_000L,
+                )
+            )
+        }
+
+        val viewModel = ActivityHistoryViewModel(
+            observeActivityHistory = ObserveActivityHistoryUseCase(repo),
+            securityRepository = repo,
+        )
+
+        val job = launch { viewModel.uiState.collect { } }
+        advanceUntilIdle()
+
+        val initialState = viewModel.uiState.value
+        assertEquals(25, initialState.events.size)
+        assertEquals(30, initialState.totalMatchingCount)
+        assertEquals(true, initialState.hasMore)
+        assertEquals(15, initialState.unacknowledgedAlertsCount)
+
+        viewModel.loadMoreEvents()
+        advanceUntilIdle()
+
+        val afterLoadMore = viewModel.uiState.value
+        assertEquals(30, afterLoadMore.events.size)
+        assertEquals(30, afterLoadMore.totalMatchingCount)
+        assertEquals(false, afterLoadMore.hasMore)
+
+        viewModel.selectEventType(EventType.FAILED_AUTH)
+        advanceUntilIdle()
+        val filteredState = viewModel.uiState.value
+        assertEquals(15, filteredState.events.size)
+        assertEquals(15, filteredState.totalMatchingCount)
+        assertEquals(false, filteredState.hasMore)
+
+        viewModel.acknowledgeAllSuspicious()
+        advanceUntilIdle()
+        assertEquals(0, viewModel.uiState.value.unacknowledgedAlertsCount)
+
+        job.cancel()
+    }
+
+    @Test
+    fun `intruder gallery ui state paginates unlock items by 12 and filters cleanly`() {
+        val items = (1..16).map { index ->
+            val captured = index <= 14
+            val photo = if (captured) {
+                IntruderPhoto(
+                    id = index.toLong(),
+                    eventId = index.toLong(),
+                    filePath = "/vault/photo_$index.jpg",
+                    triggerReason = "Unlock #$index",
+                    failedAttemptsCount = 0,
+                    capturedWithConsent = true,
+                    timestampMillis = index * 1_000L,
+                )
+            } else {
+                null
+            }
+            UnlockGalleryItem(
+                event = SecurityEvent(
+                    id = index.toLong(),
+                    title = "Unlock #$index",
+                    description = "Event $index",
+                    eventType = if (captured) EventType.INTRUDER_CAPTURE else EventType.DEVICE_UNLOCK,
+                    severity = EventSeverity.INFO,
+                    sourceModule = "Test",
+                    timestampMillis = index * 1_000L,
+                    relatedPhotoId = photo?.id,
+                    captureStatus = if (captured) CaptureStatus.CAPTURED else CaptureStatus.PHOTO_UNAVAILABLE,
+                    photoPath = photo?.filePath,
+                ),
+                linkedPhoto = photo,
+            )
+        }
+
+        val page1 = IntruderGalleryUiState(
+            unlockItems = items,
+            selectedFilter = GalleryRecordFilter.ALL,
+            pageLimit = IntruderGalleryViewModel.PAGE_SIZE,
+        )
+        assertEquals(12, page1.pagedItems.size)
+        assertEquals(16, page1.totalFilteredCount)
+        assertEquals(true, page1.hasMore)
+
+        val page2 = page1.copy(pageLimit = IntruderGalleryViewModel.PAGE_SIZE * 2)
+        assertEquals(16, page2.pagedItems.size)
+        assertEquals(false, page2.hasMore)
+
+        val unavailableOnly = page1.copy(selectedFilter = GalleryRecordFilter.UNAVAILABLE)
+        assertEquals(2, unavailableOnly.pagedItems.size)
+        assertEquals(2, unavailableOnly.totalFilteredCount)
+        assertEquals(false, unavailableOnly.hasMore)
+    }
+
+    @Test
+    fun `edr and reports ui states paginate findings, app risk audit, usage, and snapshots`() {
+        val findings = (1..14).map { idx ->
+            EdrFinding(
+                id = "f_$idx",
+                title = "Finding $idx",
+                detail = "Detail",
+                category = EdrFindingCategory.INTEGRITY,
+                severity = ThreatSeverity.MEDIUM,
+                isActiveThreat = true,
+                recommendation = "Fix",
+            )
+        }
+        val apps = (1..25).map { idx ->
+            InstalledAppRiskItem(
+                packageName = "com.app.$idx",
+                appName = "App $idx",
+                versionName = "1.0",
+                installerLabel = "Unknown",
+                isSideloaded = idx % 2 == 0,
+                isDebuggable = false,
+                isSystemApp = false,
+                isTrusted = false,
+                riskScore = 40,
+                severity = ThreatSeverity.MEDIUM,
+                riskyPermissions = emptyList(),
+                riskReasons = listOf("Sideloaded"),
+            )
+        }
+        val edrState = EdrUiState(
+            isScanning = false,
+            report = EdrSweepReport(findings = findings, appRisks = apps, totalScannedApps = 25),
+            appRiskFilter = AppRiskFilter.FLAGGED,
+            findingsLimit = EdrViewModel.FINDINGS_PAGE_SIZE,
+            appsLimit = EdrViewModel.APPS_PAGE_SIZE,
+        )
+        assertEquals(10, edrState.pagedFindings.size)
+        assertEquals(true, edrState.hasMoreFindings)
+        assertEquals(20, edrState.pagedApps.size)
+        assertEquals(true, edrState.hasMoreApps)
+        assertEquals(25, edrState.copy(appsLimit = 40).pagedApps.size)
+        assertEquals(false, edrState.copy(appsLimit = 40).hasMoreApps)
+
+        val usage = (1..15).map { idx ->
+            AppUsageRecord(
+                packageName = "com.usage.$idx",
+                appName = "Usage $idx",
+                usageDurationMillis = 60_000L * idx,
+                lastTimeUsedMillis = 1_000L,
+                bucketDateEpochDay = 20_000L,
+                syncedAtMillis = 1_000L,
+            )
+        }
+        val snapshots = (1..13).map { idx ->
+            SecurityReportSnapshot(
+                id = idx.toLong(),
+                title = "Snapshot $idx",
+                totalEventsCount = idx,
+                suspiciousEventsCount = 0,
+                intruderCapturesCount = 0,
+                postureLabel = "Baseline Clean",
+                generatedAtMillis = idx * 1_000L,
+            )
+        }
+        val reportsState = ReportsUiState(
+            selectedPeriod = ReportPeriod.DAILY,
+            overview = ReportsOverview(
+                period = ReportPeriod.DAILY,
+                summary = SecuritySummary(),
+                periodEvents = emptyList(),
+                dailyTrends = emptyList(),
+                appUsage = usage,
+                photos = emptyList(),
+                snapshots = snapshots,
+            ),
+            usageLimit = ReportsViewModel.USAGE_PAGE_SIZE,
+            snapshotsLimit = ReportsViewModel.SNAPSHOTS_PAGE_SIZE,
+            isLoading = false,
+        )
+        assertEquals(10, reportsState.pagedAppUsage.size)
+        assertEquals(true, reportsState.hasMoreAppUsage)
+        assertEquals(10, reportsState.pagedSnapshots.size)
+        assertEquals(true, reportsState.hasMoreSnapshots)
+        assertEquals(false, reportsState.copy(usageLimit = 20, snapshotsLimit = 20).hasMoreSnapshots)
+
+        val baselines = (1..25).map { idx ->
+            AppNetworkBaseline(
+                packageName = "com.net.$idx",
+                appName = "NetApp $idx",
+                uid = 10000 + idx,
+                isSystemApp = false,
+                firstObservedMillis = 1_000L,
+                lastObservedMillis = 2_000L,
+                lastWindowEndMillis = 2_000L,
+                lastDayEpoch = 20_003L,
+                distinctDaysCount = if (idx <= 5) 3 else 1,
+                sampleCount = if (idx <= 5) 6 else 2,
+                meanBackgroundTxBytes = 100.0,
+                m2BackgroundTxBytes = 0.0,
+                maxBackgroundTxBytes = 200L,
+                meanKilledTxBytes = 0.0,
+                m2KilledTxBytes = 0.0,
+                maxKilledTxBytes = 0L,
+                lastForegroundTxBytes = 0L,
+                lastBackgroundTxBytes = 100L,
+                lastKilledTxBytes = if (idx <= 2) 50_000L else 0L,
+                lastRxBytes = 0L,
+                totalLearnedTxBytes = 500L,
+            )
+        }
+        val dgState = edrState.copy(
+            networkBaselines = baselines,
+            dataGuardFilter = DataGuardFilter.ANOMALIES_AND_KILLED,
+            baselinesLimit = EdrViewModel.APPS_PAGE_SIZE,
+        )
+        assertEquals(20, dgState.pagedBaselines.size)
+        assertEquals(true, dgState.hasMoreBaselines)
+        assertEquals(5, dgState.copy(dataGuardFilter = DataGuardFilter.BASELINED).filteredBaselines.size)
+        assertEquals(20, dgState.copy(dataGuardFilter = DataGuardFilter.LEARNING).filteredBaselines.size)
     }
 }

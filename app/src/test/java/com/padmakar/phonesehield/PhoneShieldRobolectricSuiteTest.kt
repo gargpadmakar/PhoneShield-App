@@ -222,6 +222,37 @@ class PhoneShieldRobolectricSuiteTest {
     }
 
     @Test
+    fun `migration 4 to 5 creates network baseline, sample, and anomaly tables`() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val dbName = "migration_test_v4_v5.db"
+        context.deleteDatabase(dbName)
+
+        val helper = FrameworkSQLiteOpenHelperFactory().create(
+            SupportSQLiteOpenHelper.Configuration.builder(context)
+                .name(dbName)
+                .callback(object : SupportSQLiteOpenHelper.Callback(4) {
+                    override fun onCreate(db: SupportSQLiteDatabase) = Unit
+                    override fun onUpgrade(db: SupportSQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+                })
+                .build()
+        )
+
+        val v4Db = helper.writableDatabase
+        PhoneShieldDatabase.MIGRATION_4_5.migrate(v4Db)
+        val cursor = v4Db.query(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('app_network_baselines', 'network_data_samples', 'network_anomalies')"
+        )
+        try {
+            assertEquals(3, cursor.count)
+        } finally {
+            cursor.close()
+            v4Db.close()
+            helper.close()
+            context.deleteDatabase(dbName)
+        }
+    }
+
+    @Test
     fun `permission checker defaults to denied in fresh robolectric sandbox`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val appOpsManager = context.getSystemService(Context.APP_OPS_SERVICE) as AppOpsManager

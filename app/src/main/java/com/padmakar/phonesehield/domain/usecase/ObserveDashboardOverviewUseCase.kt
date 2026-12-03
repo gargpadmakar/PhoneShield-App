@@ -4,6 +4,7 @@ import com.padmakar.phonesehield.domain.model.AppUsageRecord
 import com.padmakar.phonesehield.domain.model.CameraMonitoringAvailability
 import com.padmakar.phonesehield.domain.model.ModuleReadinessState
 import com.padmakar.phonesehield.domain.model.MonitoringConfiguration
+import com.padmakar.phonesehield.domain.model.NetworkGuardSummary
 import com.padmakar.phonesehield.domain.model.PermissionReadinessSnapshot
 import com.padmakar.phonesehield.domain.model.ProtectionModuleStatus
 import com.padmakar.phonesehield.domain.model.SecurityCheckItem
@@ -19,6 +20,7 @@ import javax.inject.Inject
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 
 data class DashboardOverview(
     val summary: SecuritySummary,
@@ -33,6 +35,7 @@ data class DashboardOverview(
     val postureAudit: SecurityPostureAudit = SecurityPostureAudit(),
     val todayScreenTimeMillis: Long = 0L,
     val trackedAppsTodayCount: Int = 0,
+    val networkGuardSummary: NetworkGuardSummary = NetworkGuardSummary(),
 )
 
 class ObserveDashboardOverviewUseCase @Inject constructor(
@@ -52,13 +55,18 @@ class ObserveDashboardOverviewUseCase @Inject constructor(
             Triple(summary, config, recentEvents)
         }
 
+        val networkGuardFlow = securityRepository.observeNetworkGuardSummary(
+            lastSweepMillisFlow = preferencesRepository.observePreferences().map { it.lastNetworkSweepMillis },
+        )
+
         val auxFlow = combine(
             securityRepository.observeAppUsageRecords(sinceEpochDay = todayEpochDay),
             preferencesRepository.observePreferences(),
             permissionsFlow,
             isCameraFgsActiveFlow,
-        ) { usage, prefs, permissions, cameraFgsActive ->
-            AuxSnapshot(usage, prefs, permissions, cameraFgsActive)
+            networkGuardFlow,
+        ) { usage, prefs, permissions, cameraFgsActive, networkGuard ->
+            AuxSnapshot(usage, prefs, permissions, cameraFgsActive, networkGuard)
         }
 
         return combine(coreFlow, auxFlow) { core, aux ->
@@ -300,6 +308,7 @@ class ObserveDashboardOverviewUseCase @Inject constructor(
                 ),
                 todayScreenTimeMillis = todayScreenTimeMillis,
                 trackedAppsTodayCount = trackedAppsTodayCount,
+                networkGuardSummary = aux.networkGuard,
             )
         }
     }
@@ -309,5 +318,6 @@ class ObserveDashboardOverviewUseCase @Inject constructor(
         val prefs: SecurityPreferences,
         val permissions: PermissionReadinessSnapshot,
         val cameraFgsActive: Boolean,
+        val networkGuard: NetworkGuardSummary,
     )
 }

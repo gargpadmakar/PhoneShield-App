@@ -108,6 +108,16 @@ data class AppUsageRecord(
     val syncedAtMillis: Long,
 )
 
+data class AppUsageSessionLog(
+    val id: String,
+    val packageName: String,
+    val appName: String,
+    val startTimeMillis: Long,
+    val endTimeMillis: Long,
+    val durationMillis: Long,
+    val bucketDateEpochDay: Long,
+)
+
 data class MonitoringConfiguration(
     val isMonitoringEnabled: Boolean = false,
     val monitoringStartedAtMillis: Long? = null,
@@ -145,6 +155,7 @@ data class SecuritySummary(
     val screenOnCount: Int = 0,
     val screenOffCount: Int = 0,
     val suspiciousEventsCount: Int = 0,
+    val unacknowledgedSuspiciousCount: Int = 0,
     val intruderPhotoCount: Int = 0,
     val unreviewedPhotoCount: Int = 0,
     val totalReportsCount: Int = 0,
@@ -152,7 +163,7 @@ data class SecuritySummary(
     val lastEventTimestampMillis: Long? = null,
 ) {
     val hasSuspiciousActivity: Boolean
-        get() = suspiciousEventsCount > 0 || unreviewedPhotoCount > 0
+        get() = unacknowledgedSuspiciousCount > 0 || unreviewedPhotoCount > 0
 }
 
 data class DailyTrendPoint(
@@ -262,4 +273,5 @@ data class SecurityPreferences(
     val autoSirenOnFailedAuth: Boolean = false,
     val chargerUnplugAlertEnabled: Boolean = false,
     val trustedPackages: Set<String> = emptySet(),
+    val lastNetworkSweepMillis: Long? = null,
 )

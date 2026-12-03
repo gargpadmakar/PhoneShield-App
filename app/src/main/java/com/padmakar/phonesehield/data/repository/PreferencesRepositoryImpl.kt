@@ -51,5 +51,8 @@ class PreferencesRepositoryImpl @Inject constructor(
     override suspend fun setPackageTrusted(packageName: String, trusted: Boolean) =
         dataSource.setPackageTrusted(packageName, trusted)
 
+    override suspend fun setLastNetworkSweepMillis(timestampMillis: Long) =
+        dataSource.setLastNetworkSweepMillis(timestampMillis)
+
     override suspend fun resetAllPreferences() = dataSource.resetAllPreferences()
 }
