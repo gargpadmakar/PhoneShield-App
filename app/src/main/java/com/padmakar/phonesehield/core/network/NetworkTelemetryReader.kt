@@ -91,15 +91,19 @@ class NetworkTelemetryReader @Inject constructor(
             val isDormantOrKilled = !anyRunning &&
                 (latestUsedMillis == 0L || (windowEndMillis - latestUsedMillis) >= DORMANT_THRESHOLD_MILLIS)
 
-            val hasNonZeroTraffic = traffic != null &&
-                (traffic.foregroundTxBytes > 0L || traffic.backgroundOrDefaultTxBytes > 0L || traffic.totalRxBytes > 0L)
+            val fgTx = traffic?.foregroundTxBytes ?: 0L
+            val nonFgTx = traffic?.backgroundOrDefaultTxBytes ?: 0L
+            val fgRx = traffic?.foregroundRxBytes ?: 0L
+            val nonFgRx = traffic?.backgroundOrDefaultRxBytes ?: 0L
+
+            val hasNonZeroTraffic = (fgTx + nonFgTx + fgRx + nonFgRx) > 0L
             val includeApp = !representative.isSystemApp || hasNonZeroTraffic
             if (!includeApp) continue
 
-            val fgTx = traffic?.foregroundTxBytes ?: 0L
-            val nonFgTx = traffic?.backgroundOrDefaultTxBytes ?: 0L
             val bgTx = if (isDormantOrKilled) 0L else nonFgTx
             val killedTx = if (isDormantOrKilled) nonFgTx else 0L
+            val bgRx = if (isDormantOrKilled) 0L else nonFgRx
+            val killedRx = if (isDormantOrKilled) nonFgRx else 0L
 
             observations.add(
                 RawAppNetworkObservation(
@@ -112,9 +116,14 @@ class NetworkTelemetryReader @Inject constructor(
                     foregroundTxBytes = fgTx,
                     backgroundTxBytes = bgTx,
                     killedStateTxBytes = killedTx,
-                    totalRxBytes = traffic?.totalRxBytes ?: 0L,
+                    foregroundRxBytes = fgRx,
+                    backgroundRxBytes = bgRx,
+                    killedStateRxBytes = killedRx,
+                    totalRxBytes = fgRx + bgRx + killedRx,
                     wifiTxBytes = traffic?.wifiTxBytes ?: 0L,
                     mobileTxBytes = traffic?.mobileTxBytes ?: 0L,
+                    wifiRxBytes = traffic?.wifiRxBytes ?: 0L,
+                    mobileRxBytes = traffic?.mobileRxBytes ?: 0L,
                     isDormantOrKilled = isDormantOrKilled,
                     localHourOfDay = localHour,
                     dayEpoch = dayEpoch,
@@ -154,14 +163,17 @@ class NetworkTelemetryReader @Inject constructor(
                 val entry = sink.getOrPut(uid) { MutableUidTraffic() }
                 if (bucket.state == NetworkStats.Bucket.STATE_FOREGROUND) {
                     entry.foregroundTxBytes += tx
+                    entry.foregroundRxBytes += rx
                 } else {
                     entry.backgroundOrDefaultTxBytes += tx
+                    entry.backgroundOrDefaultRxBytes += rx
                 }
-                entry.totalRxBytes += rx
                 if (isWifi) {
                     entry.wifiTxBytes += tx
+                    entry.wifiRxBytes += rx
                 } else {
                     entry.mobileTxBytes += tx
+                    entry.mobileRxBytes += rx
                 }
             }
         } catch (_: SecurityException) {
@@ -220,9 +232,12 @@ class NetworkTelemetryReader @Inject constructor(
     private data class MutableUidTraffic(
         var foregroundTxBytes: Long = 0L,
         var backgroundOrDefaultTxBytes: Long = 0L,
-        var totalRxBytes: Long = 0L,
+        var foregroundRxBytes: Long = 0L,
+        var backgroundOrDefaultRxBytes: Long = 0L,
         var wifiTxBytes: Long = 0L,
         var mobileTxBytes: Long = 0L,
+        var wifiRxBytes: Long = 0L,
+        var mobileRxBytes: Long = 0L,
     )
 
     private data class InstalledUidApp(

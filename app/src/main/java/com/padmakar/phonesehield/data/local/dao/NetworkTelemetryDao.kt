@@ -14,7 +14,7 @@ interface NetworkTelemetryDao {
     @Query(
         """
         SELECT * FROM app_network_baselines
-        ORDER BY lastKilledTxBytes DESC, lastBackgroundTxBytes DESC, appName ASC
+        ORDER BY (lastKilledTxBytes + lastKilledRxBytes) DESC, (lastBackgroundTxBytes + lastBackgroundRxBytes) DESC, appName ASC
         """
     )
     fun observeAllBaselines(): Flow<List<AppNetworkBaselineEntity>>

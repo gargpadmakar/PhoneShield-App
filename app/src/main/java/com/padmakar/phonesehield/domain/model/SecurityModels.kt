@@ -1,5 +1,8 @@
 package com.padmakar.phonesehield.domain.model
 
+import com.padmakar.phonesehield.core.camera.OwnerFaceProfileCodec
+import com.padmakar.phonesehield.core.camera.OwnerFaceTemplate
+
 enum class EventType(val displayName: String) {
     SCREEN_ON("Screen ON"),
     SCREEN_OFF("Screen OFF"),
@@ -274,4 +277,15 @@ data class SecurityPreferences(
     val chargerUnplugAlertEnabled: Boolean = false,
     val trustedPackages: Set<String> = emptySet(),
     val lastNetworkSweepMillis: Long? = null,
-)
+    val ignoreOwnerUnlocksEnabled: Boolean = true,
+    val ownerFaceTemplatesJson: String = "",
+    val ownerFaceLastEnrolledAtMillis: Long? = null,
+    val lastFailedAuthAtMillis: Long? = null,
+    val ownerMatchThresholdPercent: Int = 65,
+) {
+    val ownerFaceTemplates: List<OwnerFaceTemplate>
+        get() = OwnerFaceProfileCodec.decode(ownerFaceTemplatesJson)
+
+    val hasOwnerFaceProfile: Boolean
+        get() = ownerFaceTemplates.isNotEmpty()
+}

@@ -145,6 +145,16 @@ fun AppNetworkBaselineEntity.toDomain(): AppNetworkBaseline = AppNetworkBaseline
     lastKilledTxBytes = lastKilledTxBytes,
     lastRxBytes = lastRxBytes,
     totalLearnedTxBytes = totalLearnedTxBytes,
+    meanBackgroundRxBytes = meanBackgroundRxBytes,
+    m2BackgroundRxBytes = m2BackgroundRxBytes,
+    maxBackgroundRxBytes = maxBackgroundRxBytes,
+    meanKilledRxBytes = meanKilledRxBytes,
+    m2KilledRxBytes = m2KilledRxBytes,
+    maxKilledRxBytes = maxKilledRxBytes,
+    lastForegroundRxBytes = lastForegroundRxBytes,
+    lastBackgroundRxBytes = lastBackgroundRxBytes,
+    lastKilledRxBytes = lastKilledRxBytes,
+    totalLearnedRxBytes = totalLearnedRxBytes,
     isAllowlisted = isAllowlisted,
 )
 
@@ -170,6 +180,16 @@ fun AppNetworkBaseline.toEntity(): AppNetworkBaselineEntity = AppNetworkBaseline
     lastKilledTxBytes = lastKilledTxBytes,
     lastRxBytes = lastRxBytes,
     totalLearnedTxBytes = totalLearnedTxBytes,
+    meanBackgroundRxBytes = meanBackgroundRxBytes,
+    m2BackgroundRxBytes = m2BackgroundRxBytes,
+    maxBackgroundRxBytes = maxBackgroundRxBytes,
+    meanKilledRxBytes = meanKilledRxBytes,
+    m2KilledRxBytes = m2KilledRxBytes,
+    maxKilledRxBytes = maxKilledRxBytes,
+    lastForegroundRxBytes = lastForegroundRxBytes,
+    lastBackgroundRxBytes = lastBackgroundRxBytes,
+    lastKilledRxBytes = lastKilledRxBytes,
+    totalLearnedRxBytes = totalLearnedRxBytes,
     isAllowlisted = isAllowlisted,
 )
 
@@ -186,6 +206,11 @@ fun NetworkDataSampleEntity.toDomain(): NetworkDataSample = NetworkDataSample(
     wifiTxBytes = wifiTxBytes,
     mobileTxBytes = mobileTxBytes,
     dominantState = dominantState,
+    foregroundRxBytes = foregroundRxBytes,
+    backgroundRxBytes = backgroundRxBytes,
+    killedStateRxBytes = killedStateRxBytes,
+    wifiRxBytes = wifiRxBytes,
+    mobileRxBytes = mobileRxBytes,
 )
 
 fun NetworkDataSample.toEntity(): NetworkDataSampleEntity = NetworkDataSampleEntity(
@@ -201,6 +226,11 @@ fun NetworkDataSample.toEntity(): NetworkDataSampleEntity = NetworkDataSampleEnt
     wifiTxBytes = wifiTxBytes,
     mobileTxBytes = mobileTxBytes,
     dominantState = dominantState,
+    foregroundRxBytes = foregroundRxBytes,
+    backgroundRxBytes = backgroundRxBytes,
+    killedStateRxBytes = killedStateRxBytes,
+    wifiRxBytes = wifiRxBytes,
+    mobileRxBytes = mobileRxBytes,
 )
 
 fun NetworkAnomalyEntity.toDomain(): NetworkAnomaly = NetworkAnomaly(
@@ -216,6 +246,10 @@ fun NetworkAnomalyEntity.toDomain(): NetworkAnomaly = NetworkAnomaly(
     baselineMaxTxBytes = baselineMaxTxBytes,
     severity = severity,
     reason = reason,
+    direction = direction,
+    observedRxBytes = observedRxBytes,
+    baselineMeanRxBytes = baselineMeanRxBytes,
+    baselineMaxRxBytes = baselineMaxRxBytes,
     isAcknowledged = isAcknowledged,
 )
 
@@ -232,5 +266,9 @@ fun NetworkAnomaly.toEntity(): NetworkAnomalyEntity = NetworkAnomalyEntity(
     baselineMaxTxBytes = baselineMaxTxBytes,
     severity = severity,
     reason = reason,
+    direction = direction,
+    observedRxBytes = observedRxBytes,
+    baselineMeanRxBytes = baselineMeanRxBytes,
+    baselineMaxRxBytes = baselineMaxRxBytes,
     isAcknowledged = isAcknowledged,
 )

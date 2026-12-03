@@ -8,6 +8,8 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
+import com.padmakar.phonesehield.core.camera.OwnerFaceProfileCodec
+import com.padmakar.phonesehield.core.camera.OwnerFaceTemplate
 import com.padmakar.phonesehield.domain.model.SecurityPreferences
 import com.padmakar.phonesehield.domain.model.ThemeMode
 import javax.inject.Inject
@@ -32,6 +34,11 @@ class SecurityPreferencesDataSource @Inject constructor(
         val CHARGER_UNPLUG_ALERT_ENABLED = booleanPreferencesKey("charger_unplug_alert_enabled")
         val TRUSTED_PACKAGES = stringSetPreferencesKey("trusted_packages")
         val LAST_NETWORK_SWEEP_MILLIS = longPreferencesKey("last_network_sweep_millis")
+        val IGNORE_OWNER_UNLOCKS_ENABLED = booleanPreferencesKey("ignore_owner_unlocks_enabled")
+        val OWNER_FACE_TEMPLATES_JSON = stringPreferencesKey("owner_face_templates_json")
+        val OWNER_FACE_LAST_ENROLLED_AT_MILLIS = longPreferencesKey("owner_face_last_enrolled_at_millis")
+        val LAST_FAILED_AUTH_AT_MILLIS = longPreferencesKey("last_failed_auth_at_millis")
+        val OWNER_MATCH_THRESHOLD_PERCENT = intPreferencesKey("owner_match_threshold_percent")
     }
 
     val preferencesFlow: Flow<SecurityPreferences> = dataStore.data.map { prefs ->
@@ -52,6 +59,11 @@ class SecurityPreferencesDataSource @Inject constructor(
             chargerUnplugAlertEnabled = prefs[Keys.CHARGER_UNPLUG_ALERT_ENABLED] ?: false,
             trustedPackages = prefs[Keys.TRUSTED_PACKAGES] ?: emptySet(),
             lastNetworkSweepMillis = prefs[Keys.LAST_NETWORK_SWEEP_MILLIS],
+            ignoreOwnerUnlocksEnabled = prefs[Keys.IGNORE_OWNER_UNLOCKS_ENABLED] ?: true,
+            ownerFaceTemplatesJson = prefs[Keys.OWNER_FACE_TEMPLATES_JSON] ?: "",
+            ownerFaceLastEnrolledAtMillis = prefs[Keys.OWNER_FACE_LAST_ENROLLED_AT_MILLIS],
+            lastFailedAuthAtMillis = prefs[Keys.LAST_FAILED_AUTH_AT_MILLIS],
+            ownerMatchThresholdPercent = (prefs[Keys.OWNER_MATCH_THRESHOLD_PERCENT] ?: 65).coerceIn(50, 90),
         )
     }
 
@@ -118,7 +130,39 @@ class SecurityPreferencesDataSource @Inject constructor(
         dataStore.edit { it[Keys.LAST_NETWORK_SWEEP_MILLIS] = timestampMillis }
     }
 
+    suspend fun setIgnoreOwnerUnlocksEnabled(enabled: Boolean) {
+        dataStore.edit { it[Keys.IGNORE_OWNER_UNLOCKS_ENABLED] = enabled }
+    }
+
+    suspend fun addOwnerFaceTemplate(template: OwnerFaceTemplate) {
+        dataStore.edit { prefs ->
+            val current = OwnerFaceProfileCodec.decode(prefs[Keys.OWNER_FACE_TEMPLATES_JSON] ?: "")
+            val updated = (current + template).takeLast(MAX_OWNER_FACE_TEMPLATES)
+            prefs[Keys.OWNER_FACE_TEMPLATES_JSON] = OwnerFaceProfileCodec.encode(updated)
+            prefs[Keys.OWNER_FACE_LAST_ENROLLED_AT_MILLIS] = template.enrolledAtMillis
+        }
+    }
+
+    suspend fun clearOwnerFaceTemplates() {
+        dataStore.edit { prefs ->
+            prefs.remove(Keys.OWNER_FACE_TEMPLATES_JSON)
+            prefs.remove(Keys.OWNER_FACE_LAST_ENROLLED_AT_MILLIS)
+        }
+    }
+
+    suspend fun setLastFailedAuthAtMillis(timestampMillis: Long) {
+        dataStore.edit { it[Keys.LAST_FAILED_AUTH_AT_MILLIS] = timestampMillis }
+    }
+
+    suspend fun setOwnerMatchThresholdPercent(percent: Int) {
+        dataStore.edit { it[Keys.OWNER_MATCH_THRESHOLD_PERCENT] = percent.coerceIn(50, 90) }
+    }
+
     suspend fun resetAllPreferences() {
         dataStore.edit { it.clear() }
+    }
+
+    companion object {
+        const val MAX_OWNER_FACE_TEMPLATES = 5
     }
 }

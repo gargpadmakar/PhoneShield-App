@@ -92,8 +92,10 @@ class PhoneShieldDeviceAdminReceiver : DeviceAdminReceiver() {
         val ep = entryPoint(context)
         CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
             try {
+                val nowMillis = System.currentTimeMillis()
                 val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE) as? DevicePolicyManager
                 val failedCount = runCatching { dpm?.currentFailedPasswordAttempts ?: 1 }.getOrDefault(1)
+                ep.preferencesRepository().setLastFailedAuthAtMillis(nowMillis)
                 val prefs = ep.preferencesRepository().observePreferences().first()
                 val reachedThreshold = failedCount >= prefs.failedUnlockThreshold
 
@@ -105,7 +107,7 @@ class PhoneShieldDeviceAdminReceiver : DeviceAdminReceiver() {
                         detectionMethod = DetectionMethod.DETECTED,
                         severity = if (reachedThreshold) EventSeverity.CRITICAL else EventSeverity.HIGH,
                         sourceModule = "DeviceAdminReceiver",
-                        timestampMillis = System.currentTimeMillis(),
+                        timestampMillis = nowMillis,
                         metadataNote = "Consecutive failed attempts reported by DevicePolicyManager: $failedCount",
                     )
                 )

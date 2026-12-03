@@ -2,6 +2,10 @@ package com.padmakar.phonesehield.ui.screens.settings
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.padmakar.phonesehield.core.camera.FaceSignatureMatcher
+import com.padmakar.phonesehield.core.camera.OwnerFaceExtractionResult
+import com.padmakar.phonesehield.core.camera.OwnerFaceVerifier
+import com.padmakar.phonesehield.core.camera.OwnerVerificationOutcome
 import com.padmakar.phonesehield.core.camera.UnlockMonitoringCoordinator
 import com.padmakar.phonesehield.core.security.PermissionStatusChecker
 import com.padmakar.phonesehield.core.storage.IntruderImageStorage
@@ -15,7 +19,9 @@ import com.padmakar.phonesehield.domain.repository.SecurityRepository
 import com.padmakar.phonesehield.service.MonitoringController
 import com.padmakar.phonesehield.service.MonitoringStartResult
 import dagger.hilt.android.lifecycle.HiltViewModel
+import java.io.File
 import javax.inject.Inject
+import kotlin.math.roundToInt
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
@@ -33,6 +39,8 @@ data class SettingsUiState(
     val isCameraFgsActive: Boolean = false,
     val permissions: PermissionReadinessSnapshot = PermissionReadinessSnapshot(),
     val cameraAvailability: CameraMonitoringAvailability = CameraMonitoringAvailability.OPTED_OUT,
+    val showOwnerEnrollCamera: Boolean = false,
+    val showOwnerTestCamera: Boolean = false,
     val feedbackMessage: String? = null,
 )
 
@@ -44,9 +52,12 @@ class SettingsViewModel @Inject constructor(
     private val monitoringController: MonitoringController,
     private val imageStorage: IntruderImageStorage,
     private val unlockMonitoringCoordinator: UnlockMonitoringCoordinator,
+    private val ownerFaceVerifier: OwnerFaceVerifier,
 ) : ViewModel() {
 
     private val permissionsFlow = MutableStateFlow(permissionChecker.getSnapshot())
+    private val showOwnerEnrollCameraFlow = MutableStateFlow(false)
+    private val showOwnerTestCameraFlow = MutableStateFlow(false)
     private val feedbackFlow = MutableStateFlow<String?>(null)
 
     private val serviceStateFlow = combine(
@@ -54,13 +65,19 @@ class SettingsViewModel @Inject constructor(
         monitoringController.isCameraFgsActive,
     ) { running, cameraFgs -> running to cameraFgs }
 
+    private val overlayFlow = combine(
+        showOwnerEnrollCameraFlow,
+        showOwnerTestCameraFlow,
+        feedbackFlow,
+    ) { enrollOpen, testOpen, feedback -> Triple(enrollOpen, testOpen, feedback) }
+
     val uiState: StateFlow<SettingsUiState> = combine(
         preferencesRepository.observePreferences(),
         securityRepository.observeMonitoringConfiguration(),
         serviceStateFlow,
         permissionsFlow,
-        feedbackFlow,
-    ) { prefs, config, (running, cameraFgs), perms, feedback ->
+        overlayFlow,
+    ) { prefs, config, (running, cameraFgs), perms, (enrollOpen, testOpen, feedback) ->
         val activeRunning = running && config.isMonitoringEnabled
         val availability = permissionChecker.evaluateCameraMonitoringAvailability(
             preferences = prefs,
@@ -75,6 +92,8 @@ class SettingsViewModel @Inject constructor(
             isCameraFgsActive = activeRunning && cameraFgs,
             permissions = perms,
             cameraAvailability = availability,
+            showOwnerEnrollCamera = enrollOpen,
+            showOwnerTestCamera = testOpen,
             feedbackMessage = feedback,
         )
     }.stateIn(
@@ -252,6 +271,160 @@ class SettingsViewModel @Inject constructor(
             refreshPermissions()
             feedbackFlow.value = "All PhoneShield local data and stored intruder photos deleted."
         }
+    }
+
+    fun setIgnoreOwnerUnlocksEnabled(enabled: Boolean) {
+        viewModelScope.launch {
+            preferencesRepository.setIgnoreOwnerUnlocksEnabled(enabled)
+            feedbackFlow.value = if (enabled) {
+                "Owner Protection enabled: routine owner unlocks will no longer trigger intruder alerts."
+            } else {
+                "Owner Protection disabled: all unlock captures will log to Intruder Vault."
+            }
+        }
+    }
+
+    fun openOwnerFaceEnrollment() {
+        val snap = permissionChecker.getSnapshot()
+        permissionsFlow.value = snap
+        if (!snap.hasFrontCamera) {
+            feedbackFlow.value = "Front camera unavailable on this device."
+            return
+        }
+        if (!snap.hasCameraPermission) {
+            feedbackFlow.value = "Grant Camera permission first to enroll your Owner Face."
+            return
+        }
+        showOwnerEnrollCameraFlow.value = true
+    }
+
+    fun closeOwnerFaceEnrollment() {
+        showOwnerEnrollCameraFlow.value = false
+    }
+
+    fun createTempOwnerEnrollFile(): File = imageStorage.createCaptureFile()
+
+    fun onOwnerFaceCaptured(filePath: String) {
+        showOwnerEnrollCameraFlow.value = false
+        viewModelScope.launch {
+            val currentCount = preferencesRepository.observePreferences().first().ownerFaceTemplates.size
+            val result = ownerFaceVerifier.extractFaceTemplate(
+                filePath = filePath,
+                label = "Owner Angle ${currentCount + 1}",
+            )
+            withContext(Dispatchers.IO) {
+                imageStorage.deleteFileAtPath(filePath)
+            }
+            when (result) {
+                is OwnerFaceExtractionResult.Success -> {
+                    preferencesRepository.addOwnerFaceTemplate(result.template)
+                    val newCount = preferencesRepository.observePreferences().first().ownerFaceTemplates.size
+                    feedbackFlow.value =
+                        "Owner face template saved ($newCount/5). Unlocks matching you will stay silent."
+                }
+                OwnerFaceExtractionResult.NoFaceDetected -> {
+                    feedbackFlow.value =
+                        "No clear face detected. Face the front camera in good light and try again."
+                }
+                is OwnerFaceExtractionResult.MultipleFacesDetected -> {
+                    feedbackFlow.value =
+                        "${result.count} faces detected. Ensure only your face is in frame during enrollment."
+                }
+                is OwnerFaceExtractionResult.Error -> {
+                    feedbackFlow.value = result.reason
+                }
+            }
+        }
+    }
+
+    fun onOwnerEnrollError(error: String) {
+        showOwnerEnrollCameraFlow.value = false
+        feedbackFlow.value = error
+    }
+
+    fun setOwnerMatchThresholdPercent(percent: Int) {
+        val clamped = percent.coerceIn(
+            FaceSignatureMatcher.MIN_MATCH_THRESHOLD_PERCENT,
+            FaceSignatureMatcher.MAX_MATCH_THRESHOLD_PERCENT,
+        )
+        viewModelScope.launch {
+            preferencesRepository.setOwnerMatchThresholdPercent(clamped)
+            feedbackFlow.value = "ML Owner Match Accuracy threshold set to $clamped%."
+        }
+    }
+
+    fun openOwnerFaceTest() {
+        val snap = permissionChecker.getSnapshot()
+        permissionsFlow.value = snap
+        if (!snap.hasFrontCamera) {
+            feedbackFlow.value = "Front camera unavailable on this device."
+            return
+        }
+        if (!snap.hasCameraPermission) {
+            feedbackFlow.value = "Grant Camera permission first to run an ML Face Match test."
+            return
+        }
+        viewModelScope.launch {
+            val enrolled = preferencesRepository.observePreferences().first().ownerFaceTemplates
+            if (enrolled.isEmpty()) {
+                feedbackFlow.value = "Enroll at least 1 Owner Face angle before running Test Match."
+            } else {
+                showOwnerTestCameraFlow.value = true
+            }
+        }
+    }
+
+    fun closeOwnerFaceTest() {
+        showOwnerTestCameraFlow.value = false
+    }
+
+    fun onOwnerFaceTestCaptured(filePath: String) {
+        showOwnerTestCameraFlow.value = false
+        viewModelScope.launch {
+            val prefs = preferencesRepository.observePreferences().first()
+            val thresholdPercent = prefs.ownerMatchThresholdPercent.coerceIn(
+                FaceSignatureMatcher.MIN_MATCH_THRESHOLD_PERCENT,
+                FaceSignatureMatcher.MAX_MATCH_THRESHOLD_PERCENT,
+            )
+            val outcome = ownerFaceVerifier.verifyCapturedPhoto(
+                filePath = filePath,
+                templates = prefs.ownerFaceTemplates,
+                threshold = thresholdPercent / 100f,
+            )
+            withContext(Dispatchers.IO) {
+                imageStorage.deleteFileAtPath(filePath)
+            }
+            feedbackFlow.value = when (outcome) {
+                is OwnerVerificationOutcome.OwnerMatched -> {
+                    val pct = (outcome.bestScore * 100f).roundToInt()
+                    "ML Match Passed: $pct% owner similarity (>= $thresholdPercent% threshold)."
+                }
+                is OwnerVerificationOutcome.StrangerDetected -> {
+                    val pct = (outcome.bestScore * 100f).roundToInt()
+                    "ML Match Failed (Stranger): $pct% similarity (< $thresholdPercent% threshold)."
+                }
+                OwnerVerificationOutcome.NoClearFaceDetected ->
+                    "No clear face detected in test frame. Try brighter lighting."
+                OwnerVerificationOutcome.NoProfileEnrolled ->
+                    "Enroll an Owner Face angle first."
+            }
+        }
+    }
+
+    fun onOwnerTestError(error: String) {
+        showOwnerTestCameraFlow.value = false
+        feedbackFlow.value = error
+    }
+
+    fun clearOwnerFaceProfile() {
+        viewModelScope.launch {
+            preferencesRepository.clearOwnerFaceTemplates()
+            feedbackFlow.value = "Owner face profile cleared."
+        }
+    }
+
+    fun showFeedback(message: String) {
+        feedbackFlow.value = message
     }
 
     fun dismissFeedback() {

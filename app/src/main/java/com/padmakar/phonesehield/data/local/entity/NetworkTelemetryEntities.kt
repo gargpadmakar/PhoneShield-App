@@ -5,6 +5,7 @@ import androidx.room.Index
 import androidx.room.PrimaryKey
 import com.padmakar.phonesehield.domain.model.AppExecutionState
 import com.padmakar.phonesehield.domain.model.EventSeverity
+import com.padmakar.phonesehield.domain.model.TrafficDirection
 
 @Entity(
     tableName = "app_network_baselines",
@@ -35,6 +36,16 @@ data class AppNetworkBaselineEntity(
     val lastKilledTxBytes: Long,
     val lastRxBytes: Long,
     val totalLearnedTxBytes: Long,
+    val meanBackgroundRxBytes: Double = 0.0,
+    val m2BackgroundRxBytes: Double = 0.0,
+    val maxBackgroundRxBytes: Long = 0L,
+    val meanKilledRxBytes: Double = 0.0,
+    val m2KilledRxBytes: Double = 0.0,
+    val maxKilledRxBytes: Long = 0L,
+    val lastForegroundRxBytes: Long = 0L,
+    val lastBackgroundRxBytes: Long = 0L,
+    val lastKilledRxBytes: Long = 0L,
+    val totalLearnedRxBytes: Long = 0L,
     val isAllowlisted: Boolean = false,
 )
 
@@ -58,6 +69,11 @@ data class NetworkDataSampleEntity(
     val wifiTxBytes: Long,
     val mobileTxBytes: Long,
     val dominantState: AppExecutionState,
+    val foregroundRxBytes: Long = 0L,
+    val backgroundRxBytes: Long = 0L,
+    val killedStateRxBytes: Long = 0L,
+    val wifiRxBytes: Long = 0L,
+    val mobileRxBytes: Long = 0L,
 )
 
 @Entity(
@@ -81,5 +97,9 @@ data class NetworkAnomalyEntity(
     val baselineMaxTxBytes: Long,
     val severity: EventSeverity,
     val reason: String,
+    val direction: TrafficDirection = TrafficDirection.OUTBOUND,
+    val observedRxBytes: Long = 0L,
+    val baselineMeanRxBytes: Long = 0L,
+    val baselineMaxRxBytes: Long = 0L,
     val isAcknowledged: Boolean = false,
 )

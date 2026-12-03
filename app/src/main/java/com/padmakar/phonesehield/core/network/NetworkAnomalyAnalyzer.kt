@@ -5,6 +5,7 @@ import com.padmakar.phonesehield.domain.model.AppNetworkBaseline
 import com.padmakar.phonesehield.domain.model.EventSeverity
 import com.padmakar.phonesehield.domain.model.NetworkAnomaly
 import com.padmakar.phonesehield.domain.model.NetworkDataSample
+import com.padmakar.phonesehield.domain.model.TrafficDirection
 import com.padmakar.phonesehield.domain.model.formatNetworkBytes
 import kotlin.math.max
 
@@ -18,9 +19,14 @@ data class RawAppNetworkObservation(
     val foregroundTxBytes: Long,
     val backgroundTxBytes: Long,
     val killedStateTxBytes: Long,
-    val totalRxBytes: Long,
+    val foregroundRxBytes: Long = 0L,
+    val backgroundRxBytes: Long = 0L,
+    val killedStateRxBytes: Long = 0L,
+    val totalRxBytes: Long = foregroundRxBytes + backgroundRxBytes + killedStateRxBytes,
     val wifiTxBytes: Long,
     val mobileTxBytes: Long,
+    val wifiRxBytes: Long = 0L,
+    val mobileRxBytes: Long = 0L,
     val isDormantOrKilled: Boolean,
     val localHourOfDay: Int,
     val dayEpoch: Long,
@@ -98,6 +104,11 @@ class NetworkAnomalyAnalyzer {
                         wifiTxBytes = obs.wifiTxBytes,
                         mobileTxBytes = obs.mobileTxBytes,
                         dominantState = dominantState,
+                        foregroundRxBytes = obs.foregroundRxBytes,
+                        backgroundRxBytes = obs.backgroundRxBytes,
+                        killedStateRxBytes = obs.killedStateRxBytes,
+                        wifiRxBytes = obs.wifiRxBytes,
+                        mobileRxBytes = obs.mobileRxBytes,
                     )
                 )
             }
@@ -114,15 +125,17 @@ class NetworkAnomalyAnalyzer {
         )
     }
 
-    private fun resolveDominantState(obs: RawAppNetworkObservation): AppExecutionState = when {
-        obs.killedStateTxBytes > 0L &&
-            obs.killedStateTxBytes >= obs.backgroundTxBytes &&
-            obs.killedStateTxBytes >= obs.foregroundTxBytes -> AppExecutionState.KILLED
-        obs.backgroundTxBytes > 0L &&
-            obs.backgroundTxBytes >= obs.foregroundTxBytes -> AppExecutionState.BACKGROUND
-        obs.foregroundTxBytes > 0L -> AppExecutionState.FOREGROUND
-        obs.isDormantOrKilled -> AppExecutionState.KILLED
-        else -> AppExecutionState.BACKGROUND
+    private fun resolveDominantState(obs: RawAppNetworkObservation): AppExecutionState {
+        val killedTotal = obs.killedStateTxBytes + obs.killedStateRxBytes
+        val bgTotal = obs.backgroundTxBytes + obs.backgroundRxBytes
+        val fgTotal = obs.foregroundTxBytes + obs.foregroundRxBytes
+        return when {
+            killedTotal > 0L && killedTotal >= bgTotal && killedTotal >= fgTotal -> AppExecutionState.KILLED
+            bgTotal > 0L && bgTotal >= fgTotal -> AppExecutionState.BACKGROUND
+            fgTotal > 0L -> AppExecutionState.FOREGROUND
+            obs.isDormantOrKilled -> AppExecutionState.KILLED
+            else -> AppExecutionState.BACKGROUND
+        }
     }
 
     private fun evaluateAnomaly(
@@ -131,9 +144,24 @@ class NetworkAnomalyAnalyzer {
         isNightWindow: Boolean,
         nowMillis: Long,
     ): NetworkAnomaly? {
-        // Emergency guard even during calibration so massive unexpected exfiltration is caught immediately.
+        // Emergency guard even during calibration so massive unexpected exfiltration or covert downloads are caught immediately.
         if (baseline == null || !baseline.isBaselineReady) {
-            if (obs.killedStateTxBytes >= EMERGENCY_KILLED_SPIKE_BYTES) {
+            val emergencyKilledTx = obs.killedStateTxBytes >= EMERGENCY_KILLED_SPIKE_BYTES
+            val emergencyKilledRx = obs.killedStateRxBytes >= EMERGENCY_KILLED_RX_SPIKE_BYTES
+            if (emergencyKilledTx || emergencyKilledRx) {
+                val direction = when {
+                    emergencyKilledTx && emergencyKilledRx -> TrafficDirection.COMBINED
+                    emergencyKilledTx -> TrafficDirection.OUTBOUND
+                    else -> TrafficDirection.INBOUND
+                }
+                val reason = when (direction) {
+                    TrafficDirection.COMBINED ->
+                        "Extreme silent traffic while killed/dormant during calibration (Outbound ${formatNetworkBytes(obs.killedStateTxBytes)}, Inbound ${formatNetworkBytes(obs.killedStateRxBytes)})."
+                    TrafficDirection.OUTBOUND ->
+                        "Extreme silent outbound upload (${formatNetworkBytes(obs.killedStateTxBytes)}) while killed/dormant during baseline calibration."
+                    TrafficDirection.INBOUND ->
+                        "Extreme silent inbound download (${formatNetworkBytes(obs.killedStateRxBytes)}) while killed/dormant during baseline calibration."
+                }
                 return NetworkAnomaly(
                     packageName = obs.packageName,
                     appName = obs.appName,
@@ -145,10 +173,30 @@ class NetworkAnomalyAnalyzer {
                     baselineMeanTxBytes = baseline?.meanKilledTxBytes?.toLong() ?: 0L,
                     baselineMaxTxBytes = baseline?.maxKilledTxBytes ?: 0L,
                     severity = EventSeverity.CRITICAL,
-                    reason = "Extreme silent upload (${formatNetworkBytes(obs.killedStateTxBytes)}) while killed/dormant during baseline calibration.",
+                    reason = reason,
+                    direction = direction,
+                    observedRxBytes = obs.killedStateRxBytes,
+                    baselineMeanRxBytes = baseline?.meanKilledRxBytes?.toLong() ?: 0L,
+                    baselineMaxRxBytes = baseline?.maxKilledRxBytes ?: 0L,
                 )
             }
-            if (obs.backgroundTxBytes >= EMERGENCY_BACKGROUND_SPIKE_BYTES) {
+
+            val emergencyBgTx = obs.backgroundTxBytes >= EMERGENCY_BACKGROUND_SPIKE_BYTES
+            val emergencyBgRx = obs.backgroundRxBytes >= EMERGENCY_BACKGROUND_RX_SPIKE_BYTES
+            if (emergencyBgTx || emergencyBgRx) {
+                val direction = when {
+                    emergencyBgTx && emergencyBgRx -> TrafficDirection.COMBINED
+                    emergencyBgTx -> TrafficDirection.OUTBOUND
+                    else -> TrafficDirection.INBOUND
+                }
+                val reason = when (direction) {
+                    TrafficDirection.COMBINED ->
+                        "Massive background traffic during calibration (Outbound ${formatNetworkBytes(obs.backgroundTxBytes)}, Inbound ${formatNetworkBytes(obs.backgroundRxBytes)})."
+                    TrafficDirection.OUTBOUND ->
+                        "Massive background outbound upload (${formatNetworkBytes(obs.backgroundTxBytes)}) detected during baseline learning phase."
+                    TrafficDirection.INBOUND ->
+                        "Massive background inbound download (${formatNetworkBytes(obs.backgroundRxBytes)}) detected during baseline learning phase."
+                }
                 return NetworkAnomaly(
                     packageName = obs.packageName,
                     appName = obs.appName,
@@ -160,91 +208,195 @@ class NetworkAnomalyAnalyzer {
                     baselineMeanTxBytes = baseline?.meanBackgroundTxBytes?.toLong() ?: 0L,
                     baselineMaxTxBytes = baseline?.maxBackgroundTxBytes ?: 0L,
                     severity = EventSeverity.HIGH,
-                    reason = "Massive background upload (${formatNetworkBytes(obs.backgroundTxBytes)}) detected during baseline learning phase.",
+                    reason = reason,
+                    direction = direction,
+                    observedRxBytes = obs.backgroundRxBytes,
+                    baselineMeanRxBytes = baseline?.meanBackgroundRxBytes?.toLong() ?: 0L,
+                    baselineMaxRxBytes = baseline?.maxBackgroundRxBytes ?: 0L,
                 )
             }
             return null
         }
 
         // Active Guard: baseline is mature (>= 3 distinct days and >= 6 samples).
-        if (obs.killedStateTxBytes > 0L) {
-            val baseLimit = max(
-                (baseline.meanKilledTxBytes * 4.0 + 3.0 * baseline.killedStdDev).toLong(),
-                (baseline.maxKilledTxBytes * 2.5).toLong(),
-            )
-            val silentDormantThreshold = if (baseline.maxKilledTxBytes <= SILENT_BASELINE_CEILING_BYTES) {
-                SILENT_KILLED_UPLOAD_BYTES
-            } else {
-                KILLED_SPIKE_FLOOR_BYTES
+        val killedTxSpike = isKilledTxSpike(obs.killedStateTxBytes, baseline, isNightWindow)
+        val killedRxSpike = isKilledRxSpike(obs.killedStateRxBytes, baseline, isNightWindow)
+        if (killedTxSpike || killedRxSpike) {
+            val direction = when {
+                killedTxSpike && killedRxSpike -> TrafficDirection.COMBINED
+                killedTxSpike -> TrafficDirection.OUTBOUND
+                else -> TrafficDirection.INBOUND
             }
-            val effectiveThreshold = max(
-                silentDormantThreshold,
-                if (isNightWindow) (baseLimit * 0.8).toLong() else baseLimit,
-            )
-
-            if (obs.killedStateTxBytes >= effectiveThreshold) {
-                val severity = if (
-                    obs.killedStateTxBytes >= CRITICAL_KILLED_UPLOAD_BYTES ||
+            val criticalTx = killedTxSpike && (
+                obs.killedStateTxBytes >= CRITICAL_KILLED_UPLOAD_BYTES ||
                     (isNightWindow && obs.killedStateTxBytes >= NIGHT_CRITICAL_UPLOAD_BYTES) ||
-                    baseline.maxKilledTxBytes <= SILENT_BASELINE_CEILING_BYTES && obs.killedStateTxBytes >= 2L * 1024L * 1024L
-                ) {
-                    EventSeverity.CRITICAL
-                } else {
-                    EventSeverity.HIGH
-                }
-                val nightTag = if (isNightWindow) " during overnight window" else ""
-                val baselineNote = if (baseline.maxKilledTxBytes <= SILENT_BASELINE_CEILING_BYTES) {
-                    "App previously had near-zero dormant uploads (max ${formatNetworkBytes(baseline.maxKilledTxBytes)})."
-                } else {
-                    "Baseline dormant avg ${formatNetworkBytes(baseline.meanKilledTxBytes.toLong())}, max ${formatNetworkBytes(baseline.maxKilledTxBytes)}."
-                }
-                return NetworkAnomaly(
-                    packageName = obs.packageName,
-                    appName = obs.appName,
-                    detectedAtMillis = nowMillis,
-                    windowStartMillis = obs.windowStartMillis,
-                    windowEndMillis = obs.windowEndMillis,
-                    stateAtTransmission = AppExecutionState.KILLED,
-                    observedTxBytes = obs.killedStateTxBytes,
-                    baselineMeanTxBytes = baseline.meanKilledTxBytes.toLong(),
-                    baselineMaxTxBytes = baseline.maxKilledTxBytes,
-                    severity = severity,
-                    reason = "Unusual transmission of ${formatNetworkBytes(obs.killedStateTxBytes)} while killed/dormant$nightTag. $baselineNote",
+                    (baseline.maxKilledTxBytes <= SILENT_BASELINE_CEILING_BYTES && obs.killedStateTxBytes >= 2L * 1024L * 1024L)
                 )
+            val criticalRx = killedRxSpike && (
+                obs.killedStateRxBytes >= CRITICAL_KILLED_DOWNLOAD_BYTES ||
+                    (isNightWindow && obs.killedStateRxBytes >= NIGHT_CRITICAL_DOWNLOAD_BYTES) ||
+                    (baseline.maxKilledRxBytes <= SILENT_BASELINE_RX_CEILING_BYTES && obs.killedStateRxBytes >= 4L * 1024L * 1024L)
+                )
+            val severity = if (criticalTx || criticalRx) EventSeverity.CRITICAL else EventSeverity.HIGH
+            val nightTag = if (isNightWindow) " during overnight window" else ""
+
+            val reason = when (direction) {
+                TrafficDirection.COMBINED ->
+                    "Unusual bidirectional activity while killed/dormant$nightTag: Outbound ${formatNetworkBytes(obs.killedStateTxBytes)} (avg ${formatNetworkBytes(baseline.meanKilledTxBytes.toLong())}), Inbound ${formatNetworkBytes(obs.killedStateRxBytes)} (avg ${formatNetworkBytes(baseline.meanKilledRxBytes.toLong())})."
+                TrafficDirection.OUTBOUND -> {
+                    val baselineNote = if (baseline.maxKilledTxBytes <= SILENT_BASELINE_CEILING_BYTES) {
+                        "App previously had near-zero dormant uploads (max ${formatNetworkBytes(baseline.maxKilledTxBytes)})."
+                    } else {
+                        "Baseline dormant out avg ${formatNetworkBytes(baseline.meanKilledTxBytes.toLong())}, max ${formatNetworkBytes(baseline.maxKilledTxBytes)}."
+                    }
+                    "Unusual outbound upload of ${formatNetworkBytes(obs.killedStateTxBytes)} while killed/dormant$nightTag. $baselineNote"
+                }
+                TrafficDirection.INBOUND -> {
+                    val baselineNote = if (baseline.maxKilledRxBytes <= SILENT_BASELINE_RX_CEILING_BYTES) {
+                        "App previously had near-zero dormant downloads (max ${formatNetworkBytes(baseline.maxKilledRxBytes)})."
+                    } else {
+                        "Baseline dormant in avg ${formatNetworkBytes(baseline.meanKilledRxBytes.toLong())}, max ${formatNetworkBytes(baseline.maxKilledRxBytes)}."
+                    }
+                    "Unusual inbound download of ${formatNetworkBytes(obs.killedStateRxBytes)} while killed/dormant$nightTag. $baselineNote"
+                }
             }
+
+            return NetworkAnomaly(
+                packageName = obs.packageName,
+                appName = obs.appName,
+                detectedAtMillis = nowMillis,
+                windowStartMillis = obs.windowStartMillis,
+                windowEndMillis = obs.windowEndMillis,
+                stateAtTransmission = AppExecutionState.KILLED,
+                observedTxBytes = obs.killedStateTxBytes,
+                baselineMeanTxBytes = baseline.meanKilledTxBytes.toLong(),
+                baselineMaxTxBytes = baseline.maxKilledTxBytes,
+                severity = severity,
+                reason = reason,
+                direction = direction,
+                observedRxBytes = obs.killedStateRxBytes,
+                baselineMeanRxBytes = baseline.meanKilledRxBytes.toLong(),
+                baselineMaxRxBytes = baseline.maxKilledRxBytes,
+            )
         }
 
-        if (obs.backgroundTxBytes > 0L) {
-            val baseLimit = max(
-                (baseline.meanBackgroundTxBytes * 4.0 + 3.0 * baseline.backgroundStdDev).toLong(),
-                (baseline.maxBackgroundTxBytes * 2.5).toLong(),
-            )
-            val floor = if (isNightWindow) NIGHT_BACKGROUND_FLOOR_BYTES else BACKGROUND_SPIKE_FLOOR_BYTES
-            val effectiveThreshold = max(floor, baseLimit)
-
-            if (obs.backgroundTxBytes >= effectiveThreshold) {
-                val severity = if (obs.backgroundTxBytes >= CRITICAL_BACKGROUND_UPLOAD_BYTES || isNightWindow) {
-                    EventSeverity.CRITICAL
-                } else {
-                    EventSeverity.HIGH
-                }
-                return NetworkAnomaly(
-                    packageName = obs.packageName,
-                    appName = obs.appName,
-                    detectedAtMillis = nowMillis,
-                    windowStartMillis = obs.windowStartMillis,
-                    windowEndMillis = obs.windowEndMillis,
-                    stateAtTransmission = AppExecutionState.BACKGROUND,
-                    observedTxBytes = obs.backgroundTxBytes,
-                    baselineMeanTxBytes = baseline.meanBackgroundTxBytes.toLong(),
-                    baselineMaxTxBytes = baseline.maxBackgroundTxBytes,
-                    severity = severity,
-                    reason = "Background upload spike of ${formatNetworkBytes(obs.backgroundTxBytes)} vs learned baseline avg ${formatNetworkBytes(baseline.meanBackgroundTxBytes.toLong())} (max ${formatNetworkBytes(baseline.maxBackgroundTxBytes)}).",
-                )
+        val bgTxSpike = isBackgroundTxSpike(obs.backgroundTxBytes, baseline, isNightWindow)
+        val bgRxSpike = isBackgroundRxSpike(obs.backgroundRxBytes, baseline, isNightWindow)
+        if (bgTxSpike || bgRxSpike) {
+            val direction = when {
+                bgTxSpike && bgRxSpike -> TrafficDirection.COMBINED
+                bgTxSpike -> TrafficDirection.OUTBOUND
+                else -> TrafficDirection.INBOUND
             }
+            val severity = if (
+                (bgTxSpike && obs.backgroundTxBytes >= CRITICAL_BACKGROUND_UPLOAD_BYTES) ||
+                (bgRxSpike && obs.backgroundRxBytes >= CRITICAL_BACKGROUND_DOWNLOAD_BYTES) ||
+                isNightWindow
+            ) {
+                EventSeverity.CRITICAL
+            } else {
+                EventSeverity.HIGH
+            }
+            val reason = when (direction) {
+                TrafficDirection.COMBINED ->
+                    "Background Outbound (${formatNetworkBytes(obs.backgroundTxBytes)} vs avg ${formatNetworkBytes(baseline.meanBackgroundTxBytes.toLong())}) & Inbound (${formatNetworkBytes(obs.backgroundRxBytes)} vs avg ${formatNetworkBytes(baseline.meanBackgroundRxBytes.toLong())}) traffic spiked together."
+                TrafficDirection.OUTBOUND ->
+                    "Background outbound spike of ${formatNetworkBytes(obs.backgroundTxBytes)} vs learned baseline avg ${formatNetworkBytes(baseline.meanBackgroundTxBytes.toLong())} (max ${formatNetworkBytes(baseline.maxBackgroundTxBytes)})."
+                TrafficDirection.INBOUND ->
+                    "Background inbound spike of ${formatNetworkBytes(obs.backgroundRxBytes)} vs learned baseline avg ${formatNetworkBytes(baseline.meanBackgroundRxBytes.toLong())} (max ${formatNetworkBytes(baseline.maxBackgroundRxBytes)})."
+            }
+            return NetworkAnomaly(
+                packageName = obs.packageName,
+                appName = obs.appName,
+                detectedAtMillis = nowMillis,
+                windowStartMillis = obs.windowStartMillis,
+                windowEndMillis = obs.windowEndMillis,
+                stateAtTransmission = AppExecutionState.BACKGROUND,
+                observedTxBytes = obs.backgroundTxBytes,
+                baselineMeanTxBytes = baseline.meanBackgroundTxBytes.toLong(),
+                baselineMaxTxBytes = baseline.maxBackgroundTxBytes,
+                severity = severity,
+                reason = reason,
+                direction = direction,
+                observedRxBytes = obs.backgroundRxBytes,
+                baselineMeanRxBytes = baseline.meanBackgroundRxBytes.toLong(),
+                baselineMaxRxBytes = baseline.maxBackgroundRxBytes,
+            )
         }
 
         return null
+    }
+
+    private fun isKilledTxSpike(
+        killedTxBytes: Long,
+        baseline: AppNetworkBaseline,
+        isNightWindow: Boolean,
+    ): Boolean {
+        if (killedTxBytes <= 0L) return false
+        val baseLimit = max(
+            (baseline.meanKilledTxBytes * 4.0 + 3.0 * baseline.killedStdDev).toLong(),
+            (baseline.maxKilledTxBytes * 2.5).toLong(),
+        )
+        val silentDormantThreshold = if (baseline.maxKilledTxBytes <= SILENT_BASELINE_CEILING_BYTES) {
+            SILENT_KILLED_UPLOAD_BYTES
+        } else {
+            KILLED_SPIKE_FLOOR_BYTES
+        }
+        val effectiveThreshold = max(
+            silentDormantThreshold,
+            if (isNightWindow) (baseLimit * 0.8).toLong() else baseLimit,
+        )
+        return killedTxBytes >= effectiveThreshold
+    }
+
+    private fun isKilledRxSpike(
+        killedRxBytes: Long,
+        baseline: AppNetworkBaseline,
+        isNightWindow: Boolean,
+    ): Boolean {
+        if (killedRxBytes <= 0L) return false
+        val baseLimit = max(
+            (baseline.meanKilledRxBytes * 4.0 + 3.0 * baseline.killedRxStdDev).toLong(),
+            (baseline.maxKilledRxBytes * 2.5).toLong(),
+        )
+        val silentDormantThreshold = if (baseline.maxKilledRxBytes <= SILENT_BASELINE_RX_CEILING_BYTES) {
+            SILENT_KILLED_DOWNLOAD_BYTES
+        } else {
+            KILLED_RX_SPIKE_FLOOR_BYTES
+        }
+        val effectiveThreshold = max(
+            silentDormantThreshold,
+            if (isNightWindow) (baseLimit * 0.8).toLong() else baseLimit,
+        )
+        return killedRxBytes >= effectiveThreshold
+    }
+
+    private fun isBackgroundTxSpike(
+        bgTxBytes: Long,
+        baseline: AppNetworkBaseline,
+        isNightWindow: Boolean,
+    ): Boolean {
+        if (bgTxBytes <= 0L) return false
+        val baseLimit = max(
+            (baseline.meanBackgroundTxBytes * 4.0 + 3.0 * baseline.backgroundStdDev).toLong(),
+            (baseline.maxBackgroundTxBytes * 2.5).toLong(),
+        )
+        val floor = if (isNightWindow) NIGHT_BACKGROUND_FLOOR_BYTES else BACKGROUND_SPIKE_FLOOR_BYTES
+        return bgTxBytes >= max(floor, baseLimit)
+    }
+
+    private fun isBackgroundRxSpike(
+        bgRxBytes: Long,
+        baseline: AppNetworkBaseline,
+        isNightWindow: Boolean,
+    ): Boolean {
+        if (bgRxBytes <= 0L) return false
+        val baseLimit = max(
+            (baseline.meanBackgroundRxBytes * 4.0 + 3.0 * baseline.backgroundRxStdDev).toLong(),
+            (baseline.maxBackgroundRxBytes * 2.5).toLong(),
+        )
+        val floor = if (isNightWindow) NIGHT_BACKGROUND_RX_FLOOR_BYTES else BACKGROUND_RX_SPIKE_FLOOR_BYTES
+        return bgRxBytes >= max(floor, baseLimit)
     }
 
     private fun updateBaseline(
@@ -254,8 +406,10 @@ class NetworkAnomalyAnalyzer {
         anomalyDetected: Boolean,
     ): AppNetworkBaseline {
         if (existing == null) {
-            val bg = if (anomalyDetected) 0.0 else obs.backgroundTxBytes.toDouble()
-            val killed = if (anomalyDetected) 0.0 else obs.killedStateTxBytes.toDouble()
+            val bgTx = if (anomalyDetected) 0.0 else obs.backgroundTxBytes.toDouble()
+            val killedTx = if (anomalyDetected) 0.0 else obs.killedStateTxBytes.toDouble()
+            val bgRx = if (anomalyDetected) 0.0 else obs.backgroundRxBytes.toDouble()
+            val killedRx = if (anomalyDetected) 0.0 else obs.killedStateRxBytes.toDouble()
             return AppNetworkBaseline(
                 packageName = obs.packageName,
                 appName = obs.appName,
@@ -267,10 +421,10 @@ class NetworkAnomalyAnalyzer {
                 lastDayEpoch = obs.dayEpoch,
                 distinctDaysCount = 1,
                 sampleCount = if (anomalyDetected) 0 else 1,
-                meanBackgroundTxBytes = bg,
+                meanBackgroundTxBytes = bgTx,
                 m2BackgroundTxBytes = 0.0,
                 maxBackgroundTxBytes = if (anomalyDetected) 0L else obs.backgroundTxBytes,
-                meanKilledTxBytes = killed,
+                meanKilledTxBytes = killedTx,
                 m2KilledTxBytes = 0.0,
                 maxKilledTxBytes = if (anomalyDetected) 0L else obs.killedStateTxBytes,
                 lastForegroundTxBytes = obs.foregroundTxBytes,
@@ -278,6 +432,16 @@ class NetworkAnomalyAnalyzer {
                 lastKilledTxBytes = obs.killedStateTxBytes,
                 lastRxBytes = obs.totalRxBytes,
                 totalLearnedTxBytes = if (anomalyDetected) 0L else obs.totalTxBytes,
+                meanBackgroundRxBytes = bgRx,
+                m2BackgroundRxBytes = 0.0,
+                maxBackgroundRxBytes = if (anomalyDetected) 0L else obs.backgroundRxBytes,
+                meanKilledRxBytes = killedRx,
+                m2KilledRxBytes = 0.0,
+                maxKilledRxBytes = if (anomalyDetected) 0L else obs.killedStateRxBytes,
+                lastForegroundRxBytes = obs.foregroundRxBytes,
+                lastBackgroundRxBytes = obs.backgroundRxBytes,
+                lastKilledRxBytes = obs.killedStateRxBytes,
+                totalLearnedRxBytes = if (anomalyDetected) 0L else obs.totalRxBytes,
                 isAllowlisted = isAllowlisted,
             )
         }
@@ -293,6 +457,9 @@ class NetworkAnomalyAnalyzer {
                 lastBackgroundTxBytes = obs.backgroundTxBytes,
                 lastKilledTxBytes = obs.killedStateTxBytes,
                 lastRxBytes = obs.totalRxBytes,
+                lastForegroundRxBytes = obs.foregroundRxBytes,
+                lastBackgroundRxBytes = obs.backgroundRxBytes,
+                lastKilledRxBytes = obs.killedStateRxBytes,
                 isAllowlisted = isAllowlisted,
             )
         }
@@ -305,18 +472,28 @@ class NetworkAnomalyAnalyzer {
         }
 
         // Welford online mean + M2 update for background Tx
-        val bgX = obs.backgroundTxBytes.toDouble()
-        val bgDelta = bgX - existing.meanBackgroundTxBytes
-        val nextBgMean = existing.meanBackgroundTxBytes + bgDelta / nextCount
-        val bgDelta2 = bgX - nextBgMean
-        val nextBgM2 = existing.m2BackgroundTxBytes + bgDelta * bgDelta2
+        val bgTxX = obs.backgroundTxBytes.toDouble()
+        val bgTxDelta = bgTxX - existing.meanBackgroundTxBytes
+        val nextBgTxMean = existing.meanBackgroundTxBytes + bgTxDelta / nextCount
+        val nextBgTxM2 = existing.m2BackgroundTxBytes + bgTxDelta * (bgTxX - nextBgTxMean)
 
         // Welford online mean + M2 update for killed/dormant Tx
-        val killedX = obs.killedStateTxBytes.toDouble()
-        val killedDelta = killedX - existing.meanKilledTxBytes
-        val nextKilledMean = existing.meanKilledTxBytes + killedDelta / nextCount
-        val killedDelta2 = killedX - nextKilledMean
-        val nextKilledM2 = existing.m2KilledTxBytes + killedDelta * killedDelta2
+        val killedTxX = obs.killedStateTxBytes.toDouble()
+        val killedTxDelta = killedTxX - existing.meanKilledTxBytes
+        val nextKilledTxMean = existing.meanKilledTxBytes + killedTxDelta / nextCount
+        val nextKilledTxM2 = existing.m2KilledTxBytes + killedTxDelta * (killedTxX - nextKilledTxMean)
+
+        // Welford online mean + M2 update for background Rx
+        val bgRxX = obs.backgroundRxBytes.toDouble()
+        val bgRxDelta = bgRxX - existing.meanBackgroundRxBytes
+        val nextBgRxMean = existing.meanBackgroundRxBytes + bgRxDelta / nextCount
+        val nextBgRxM2 = existing.m2BackgroundRxBytes + bgRxDelta * (bgRxX - nextBgRxMean)
+
+        // Welford online mean + M2 update for killed/dormant Rx
+        val killedRxX = obs.killedStateRxBytes.toDouble()
+        val killedRxDelta = killedRxX - existing.meanKilledRxBytes
+        val nextKilledRxMean = existing.meanKilledRxBytes + killedRxDelta / nextCount
+        val nextKilledRxM2 = existing.m2KilledRxBytes + killedRxDelta * (killedRxX - nextKilledRxMean)
 
         return existing.copy(
             appName = obs.appName,
@@ -327,23 +504,35 @@ class NetworkAnomalyAnalyzer {
             lastDayEpoch = max(existing.lastDayEpoch, obs.dayEpoch),
             distinctDaysCount = nextDistinctDays,
             sampleCount = nextCount,
-            meanBackgroundTxBytes = nextBgMean,
-            m2BackgroundTxBytes = nextBgM2,
+            meanBackgroundTxBytes = nextBgTxMean,
+            m2BackgroundTxBytes = nextBgTxM2,
             maxBackgroundTxBytes = max(existing.maxBackgroundTxBytes, obs.backgroundTxBytes),
-            meanKilledTxBytes = nextKilledMean,
-            m2KilledTxBytes = nextKilledM2,
+            meanKilledTxBytes = nextKilledTxMean,
+            m2KilledTxBytes = nextKilledTxM2,
             maxKilledTxBytes = max(existing.maxKilledTxBytes, obs.killedStateTxBytes),
             lastForegroundTxBytes = obs.foregroundTxBytes,
             lastBackgroundTxBytes = obs.backgroundTxBytes,
             lastKilledTxBytes = obs.killedStateTxBytes,
             lastRxBytes = obs.totalRxBytes,
             totalLearnedTxBytes = existing.totalLearnedTxBytes + obs.totalTxBytes,
+            meanBackgroundRxBytes = nextBgRxMean,
+            m2BackgroundRxBytes = nextBgRxM2,
+            maxBackgroundRxBytes = max(existing.maxBackgroundRxBytes, obs.backgroundRxBytes),
+            meanKilledRxBytes = nextKilledRxMean,
+            m2KilledRxBytes = nextKilledRxM2,
+            maxKilledRxBytes = max(existing.maxKilledRxBytes, obs.killedStateRxBytes),
+            lastForegroundRxBytes = obs.foregroundRxBytes,
+            lastBackgroundRxBytes = obs.backgroundRxBytes,
+            lastKilledRxBytes = obs.killedStateRxBytes,
+            totalLearnedRxBytes = existing.totalLearnedRxBytes + obs.totalRxBytes,
             isAllowlisted = isAllowlisted,
         )
     }
 
     companion object {
         const val ANOMALY_COOLDOWN_MILLIS = 30L * 60L * 1000L
+
+        // Outbound (TX) thresholds
         const val SILENT_BASELINE_CEILING_BYTES = 32L * 1024L
         const val SILENT_KILLED_UPLOAD_BYTES = 256L * 1024L
         const val KILLED_SPIKE_FLOOR_BYTES = 512L * 1024L
@@ -354,5 +543,17 @@ class NetworkAnomalyAnalyzer {
         const val CRITICAL_BACKGROUND_UPLOAD_BYTES = 15L * 1024L * 1024L
         const val EMERGENCY_KILLED_SPIKE_BYTES = 25L * 1024L * 1024L
         const val EMERGENCY_BACKGROUND_SPIKE_BYTES = 50L * 1024L * 1024L
+
+        // Inbound (RX) thresholds
+        const val SILENT_BASELINE_RX_CEILING_BYTES = 64L * 1024L
+        const val SILENT_KILLED_DOWNLOAD_BYTES = 1024L * 1024L
+        const val KILLED_RX_SPIKE_FLOOR_BYTES = 2L * 1024L * 1024L
+        const val NIGHT_CRITICAL_DOWNLOAD_BYTES = 8L * 1024L * 1024L
+        const val CRITICAL_KILLED_DOWNLOAD_BYTES = 15L * 1024L * 1024L
+        const val NIGHT_BACKGROUND_RX_FLOOR_BYTES = 3L * 1024L * 1024L
+        const val BACKGROUND_RX_SPIKE_FLOOR_BYTES = 5L * 1024L * 1024L
+        const val CRITICAL_BACKGROUND_DOWNLOAD_BYTES = 25L * 1024L * 1024L
+        const val EMERGENCY_KILLED_RX_SPIKE_BYTES = 50L * 1024L * 1024L
+        const val EMERGENCY_BACKGROUND_RX_SPIKE_BYTES = 100L * 1024L * 1024L
     }
 }

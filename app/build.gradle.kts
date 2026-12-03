@@ -115,6 +115,7 @@ dependencies {
   implementation(libs.androidx.hilt.work)
   implementation(libs.kotlinx.serialization.json)
   implementation(libs.coil.compose)
+  implementation(libs.mlkit.face.detection)
   // implementation(libs.converter.moshi)
   // implementation(libs.firebase.ai)
   // Uncomment to use Firestore:

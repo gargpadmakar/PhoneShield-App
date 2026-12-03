@@ -66,6 +66,9 @@ fun CameraXCaptureDialog(
     onCaptured: (String) -> Unit,
     onError: (String) -> Unit,
     onDismiss: () -> Unit,
+    badgeLabel: String = "Front Camera Only",
+    instructionText: String = "Front-camera photos are stored strictly in app-private storage with explicit user consent. Rear camera fallback is disabled.",
+    shutterLabel: String = "Capture Front Photo",
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -147,7 +150,7 @@ fun CameraXCaptureDialog(
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         StatusBadge(
-                            label = "Front Camera Only",
+                            label = badgeLabel,
                             tone = if (hasFrontCamera) BadgeTone.SUCCESS else BadgeTone.DANGER,
                         )
                         IconButton(
@@ -213,7 +216,7 @@ fun CameraXCaptureDialog(
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         Text(
-                            text = "Front-camera photos are stored strictly in app-private storage with explicit user consent. Rear camera fallback is disabled.",
+                            text = instructionText,
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             textAlign = TextAlign.Center,
@@ -257,7 +260,7 @@ fun CameraXCaptureDialog(
                                     .padding(end = 8.dp)
                                     .size(20.dp),
                             )
-                            Text(if (isCapturing) "Saving…" else "Capture Front Photo")
+                            Text(if (isCapturing) "Saving…" else shutterLabel)
                         }
                     }
                 }

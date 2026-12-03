@@ -1,5 +1,6 @@
 package com.padmakar.phonesehield.domain.repository
 
+import com.padmakar.phonesehield.core.camera.OwnerFaceTemplate
 import com.padmakar.phonesehield.domain.model.SecurityPreferences
 import com.padmakar.phonesehield.domain.model.ThemeMode
 import kotlinx.coroutines.flow.Flow
@@ -34,6 +35,16 @@ interface PreferencesRepository {
     suspend fun setPackageTrusted(packageName: String, trusted: Boolean)
 
     suspend fun setLastNetworkSweepMillis(timestampMillis: Long)
+
+    suspend fun setIgnoreOwnerUnlocksEnabled(enabled: Boolean)
+
+    suspend fun addOwnerFaceTemplate(template: OwnerFaceTemplate)
+
+    suspend fun clearOwnerFaceTemplates()
+
+    suspend fun setLastFailedAuthAtMillis(timestampMillis: Long)
+
+    suspend fun setOwnerMatchThresholdPercent(percent: Int)
 
     suspend fun resetAllPreferences()
 }

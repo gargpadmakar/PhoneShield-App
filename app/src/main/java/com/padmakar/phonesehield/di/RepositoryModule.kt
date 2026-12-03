@@ -1,7 +1,11 @@
 package com.padmakar.phonesehield.di
 
+import com.padmakar.phonesehield.core.camera.AndroidOwnerFaceRecognizer
+import com.padmakar.phonesehield.core.camera.AndroidUnlockAlertNotifier
 import com.padmakar.phonesehield.core.camera.AndroidUnlockCaptureEnvironment
 import com.padmakar.phonesehield.core.camera.CameraXUnlockPhotoCapturer
+import com.padmakar.phonesehield.core.camera.OwnerFaceVerifier
+import com.padmakar.phonesehield.core.camera.UnlockAlertNotifier
 import com.padmakar.phonesehield.core.camera.UnlockCaptureEnvironment
 import com.padmakar.phonesehield.core.camera.UnlockPhotoCapturer
 import com.padmakar.phonesehield.data.repository.PreferencesRepositoryImpl
@@ -41,4 +45,16 @@ abstract class RepositoryModule {
     abstract fun bindUnlockPhotoCapturer(
         impl: CameraXUnlockPhotoCapturer,
     ): UnlockPhotoCapturer
+
+    @Binds
+    @Singleton
+    abstract fun bindOwnerFaceVerifier(
+        impl: AndroidOwnerFaceRecognizer,
+    ): OwnerFaceVerifier
+
+    @Binds
+    @Singleton
+    abstract fun bindUnlockAlertNotifier(
+        impl: AndroidUnlockAlertNotifier,
+    ): UnlockAlertNotifier
 }

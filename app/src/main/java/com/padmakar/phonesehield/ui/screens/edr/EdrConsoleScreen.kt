@@ -391,7 +391,7 @@ fun EdrConsoleScreen(
                         if (uiState.networkAnomalies.isNotEmpty()) {
                             item(key = "data_guard_anomalies_header") {
                                 Text(
-                                    text = "Detected Transmit Anomalies (${uiState.networkAnomalies.size})",
+                                    text = "Detected Network Anomalies (${uiState.networkAnomalies.size})",
                                     style = MaterialTheme.typography.titleMedium,
                                     color = MaterialTheme.colorScheme.onBackground,
                                 )
@@ -454,7 +454,7 @@ fun EdrConsoleScreen(
                                         "Usage Access Needed for Data Guard"
                                     },
                                     body = if (uiState.hasUsageAccess) {
-                                        "Tap Sample Telemetry Now above to snapshot per-app foreground, background, and killed-state transmit baselines."
+                                        "Tap Sample Telemetry Now above to snapshot per-app inbound (Rx) and outbound (Tx) baselines across foreground, background, and killed states."
                                     } else {
                                         "Grant Usage Access above so PhoneShield can inspect per-app NetworkStatsManager telemetry."
                                     },

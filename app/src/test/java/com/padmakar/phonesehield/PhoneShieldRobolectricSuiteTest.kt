@@ -253,6 +253,61 @@ class PhoneShieldRobolectricSuiteTest {
     }
 
     @Test
+    fun `migration 5 to 6 adds inbound rx and traffic direction columns cleanly`() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val dbName = "migration_test_v5_v6.db"
+        context.deleteDatabase(dbName)
+
+        val helper = FrameworkSQLiteOpenHelperFactory().create(
+            SupportSQLiteOpenHelper.Configuration.builder(context)
+                .name(dbName)
+                .callback(object : SupportSQLiteOpenHelper.Callback(5) {
+                    override fun onCreate(db: SupportSQLiteDatabase) {
+                        PhoneShieldDatabase.MIGRATION_4_5.migrate(db)
+                        db.execSQL(
+                            "INSERT INTO `app_network_baselines` VALUES ('com.test', 'Test', 1001, 0, 100, 200, 200, 20000, 1, 1, 10.0, 0.0, 10, 0.0, 0.0, 0, 0, 10, 0, 50, 10, 0)"
+                        )
+                        db.execSQL(
+                            "INSERT INTO `network_data_samples` VALUES (1, 'com.test', 'Test', 100, 200, 0, 10, 0, 50, 10, 0, 'BACKGROUND')"
+                        )
+                        db.execSQL(
+                            "INSERT INTO `network_anomalies` VALUES (1, 'com.test', 'Test', 200, 100, 200, 'KILLED', 5000, 10, 10, 'CRITICAL', 'Spike', 0)"
+                        )
+                    }
+
+                    override fun onUpgrade(db: SupportSQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+                })
+                .build()
+        )
+
+        val v5Db = helper.writableDatabase
+        PhoneShieldDatabase.MIGRATION_5_6.migrate(v5Db)
+        val c1 = v5Db.query("SELECT totalLearnedRxBytes, lastKilledRxBytes FROM app_network_baselines WHERE packageName = 'com.test'")
+        val c2 = v5Db.query("SELECT backgroundRxBytes, killedStateRxBytes FROM network_data_samples WHERE id = 1")
+        val c3 = v5Db.query("SELECT direction, observedRxBytes FROM network_anomalies WHERE id = 1")
+        try {
+            assertTrue(c1.moveToFirst())
+            assertEquals(0L, c1.getLong(0))
+            assertEquals(0L, c1.getLong(1))
+
+            assertTrue(c2.moveToFirst())
+            assertEquals(0L, c2.getLong(0))
+            assertEquals(0L, c2.getLong(1))
+
+            assertTrue(c3.moveToFirst())
+            assertEquals("OUTBOUND", c3.getString(0))
+            assertEquals(0L, c3.getLong(1))
+        } finally {
+            c1.close()
+            c2.close()
+            c3.close()
+            v5Db.close()
+            helper.close()
+            context.deleteDatabase(dbName)
+        }
+    }
+
+    @Test
     fun `permission checker defaults to denied in fresh robolectric sandbox`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val appOpsManager = context.getSystemService(Context.APP_OPS_SERVICE) as AppOpsManager

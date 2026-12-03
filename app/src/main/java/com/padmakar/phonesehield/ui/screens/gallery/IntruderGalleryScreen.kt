@@ -38,6 +38,7 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.Face
 import androidx.compose.material.icons.filled.NoPhotography
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -70,11 +71,13 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.fragment.app.FragmentActivity
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import com.example.R
+import com.padmakar.phonesehield.core.security.BiometricLockHelper
 import com.padmakar.phonesehield.core.security.PermissionStatusChecker
 import com.padmakar.phonesehield.domain.model.CameraMonitoringAvailability
 import com.padmakar.phonesehield.domain.model.CaptureStatus
@@ -139,10 +142,24 @@ fun IntruderGalleryScreen(
         )
     }
 
+    if (uiState.showOwnerEnrollCamera) {
+        CameraXCaptureDialog(
+            hasFrontCamera = uiState.permissions.hasFrontCamera,
+            createOutputFile = viewModel::createCaptureOutputFile,
+            onCaptured = viewModel::onOwnerFaceCaptured,
+            onError = viewModel::onOwnerEnrollFailed,
+            onDismiss = viewModel::closeOwnerFaceEnrollment,
+            badgeLabel = "Owner Face Enrollment",
+            instructionText = "Center your face in good lighting. PhoneShield extracts a local mathematical face signature on-device and discards the photo immediately.",
+            shutterLabel = "Enroll Owner Face Angle",
+        )
+    }
+
     uiState.viewingPhoto?.let { photo ->
         FullScreenPhotoViewer(
             photo = photo,
             onMarkReviewed = { viewModel.markReviewed(photo.id) },
+            onMarkAsOwner = { viewModel.markPhotoAsOwnerAndDismiss(photo) },
             onDelete = { viewModel.deletePhoto(photo.id) },
             onDismiss = viewModel::closeFullScreenPhoto,
         )
@@ -316,6 +333,94 @@ fun IntruderGalleryScreen(
                                         Text(
                                             if (uiState.isServiceRunning) "Re-arm Front Camera Guard"
                                             else "Start Unlock Guard"
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
+                        Surface(
+                            shape = MaterialTheme.shapes.medium,
+                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                            border = BorderStroke(1.dp, securityColors.cardBorder),
+                            modifier = Modifier.testTag("gallery_owner_protection_card"),
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(12.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                FlowRow(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                                ) {
+                                    Row(
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Filled.Face,
+                                            contentDescription = "Owner Protection",
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(18.dp),
+                                        )
+                                        Text(
+                                            text = "Owner vs. Stranger Filter",
+                                            style = MaterialTheme.typography.labelLarge,
+                                            color = MaterialTheme.colorScheme.onSurface,
+                                        )
+                                    }
+                                    StatusBadge(
+                                        label = when {
+                                            !uiState.ignoreOwnerUnlocksEnabled -> "Filter Off"
+                                            uiState.ownerFaceEnrolledCount > 0 ->
+                                                "ML ${uiState.ownerMatchThresholdPercent}% (${uiState.ownerFaceEnrolledCount}/5)"
+                                            else -> "Clean Unlock Ignored"
+                                        },
+                                        tone = when {
+                                            !uiState.ignoreOwnerUnlocksEnabled -> BadgeTone.STANDBY
+                                            uiState.ownerFaceEnrolledCount > 0 -> BadgeTone.SUCCESS
+                                            else -> BadgeTone.INFO
+                                        },
+                                        showDot = false,
+                                        testTag = "gallery_owner_filter_badge",
+                                    )
+                                }
+                                Text(
+                                    text = when {
+                                        !uiState.ignoreOwnerUnlocksEnabled ->
+                                            "All unlock captures are saved. Enable Ignore Owner Unlocks in Settings to alert only on strangers."
+                                        uiState.ownerFaceEnrolledCount > 0 ->
+                                            "ML Threshold: ${uiState.ownerMatchThresholdPercent}% • Unlocks matching your ML face profile stay silent; unrecognized faces or failed PINs alert here."
+                                        else ->
+                                            "Clean first-try unlocks stay silent. Enroll your Owner Face (ML Threshold: ${uiState.ownerMatchThresholdPercent}%) so PhoneShield catches strangers even if they know your PIN."
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                                if (uiState.permissions.hasFrontCamera && uiState.permissions.hasCameraPermission) {
+                                    OutlinedButton(
+                                        onClick = {
+                                            val activity = context as? FragmentActivity
+                                            if (uiState.permissions.isBiometricAvailable && activity != null) {
+                                                BiometricLockHelper.authenticate(
+                                                    activity = activity,
+                                                    title = "Verify Device Owner",
+                                                    subtitle = "Confirm your identity to enroll an Owner Face angle",
+                                                    onSuccess = viewModel::openOwnerFaceEnrollment,
+                                                    onError = viewModel::showStatusMessage,
+                                                )
+                                            } else {
+                                                viewModel.openOwnerFaceEnrollment()
+                                            }
+                                        },
+                                        modifier = Modifier.testTag("gallery_enroll_owner_button"),
+                                    ) {
+                                        Text(
+                                            if (uiState.ownerFaceEnrolledCount > 0) "Add Owner Face Angle"
+                                            else "Enroll My Face"
                                         )
                                     }
                                 }
@@ -798,6 +903,7 @@ private fun UnlockUnavailableDetailDialog(
 private fun FullScreenPhotoViewer(
     photo: IntruderPhoto,
     onMarkReviewed: () -> Unit,
+    onMarkAsOwner: () -> Unit,
     onDelete: () -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -884,6 +990,7 @@ private fun FullScreenPhotoViewer(
                                 PhotoViewerMetadata(
                                     photo = photo,
                                     onMarkReviewed = onMarkReviewed,
+                                    onMarkAsOwner = onMarkAsOwner,
                                 )
                             }
                         }
@@ -912,6 +1019,7 @@ private fun FullScreenPhotoViewer(
                             PhotoViewerMetadata(
                                 photo = photo,
                                 onMarkReviewed = onMarkReviewed,
+                                onMarkAsOwner = onMarkAsOwner,
                             )
                         }
                     }
@@ -947,6 +1055,7 @@ private fun FullScreenPhotoContent(
 private fun PhotoViewerMetadata(
     photo: IntruderPhoto,
     onMarkReviewed: () -> Unit,
+    onMarkAsOwner: () -> Unit,
 ) {
     Text(
         text = photo.triggerReason,
@@ -967,5 +1076,13 @@ private fun PhotoViewerMetadata(
         ) {
             Text("Mark as Reviewed")
         }
+    }
+    OutlinedButton(
+        onClick = onMarkAsOwner,
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("viewer_mark_as_owner"),
+    ) {
+        Text("This Was Me (Add to Owner Profile)")
     }
 }

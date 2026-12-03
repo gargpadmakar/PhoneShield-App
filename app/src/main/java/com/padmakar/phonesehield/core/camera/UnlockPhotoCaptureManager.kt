@@ -275,6 +275,8 @@ class UnlockMonitoringCoordinator @Inject constructor(
     private val preferencesRepository: PreferencesRepository,
     private val environment: UnlockCaptureEnvironment,
     private val capturer: UnlockPhotoCapturer,
+    private val ownerFaceVerifier: OwnerFaceVerifier = NoOpOwnerFaceVerifier,
+    private val alertNotifier: UnlockAlertNotifier = NoOpUnlockAlertNotifier,
 ) {
     private val captureMutex = Mutex()
     private var lastCaptureAttemptMillis: Long = 0L
@@ -303,6 +305,24 @@ class UnlockMonitoringCoordinator @Inject constructor(
                 timestampMillis = timestampMillis,
                 status = CaptureStatus.SKIPPED,
                 reason = "Explicit camera capture consent has not been granted.",
+            )
+        }
+
+        val ownerTemplates = prefs.ownerFaceTemplates
+        val failedAt = prefs.lastFailedAuthAtMillis
+        val hasRecentFailedAuth = failedAt != null &&
+            failedAt > 0L &&
+            (timestampMillis - failedAt) in 0L..FAILED_AUTH_SUSPICIOUS_WINDOW_MILLIS
+
+        // When owner-only filtering is active, no owner face profile is enrolled yet, and no failed auth
+        // preceded this unlock, treat a clean first-try unlock as the device owner and suppress false alerts.
+        if (prefs.ignoreOwnerUnlocksEnabled && ownerTemplates.isEmpty() && !hasRecentFailedAuth) {
+            return@withLock recordNonCapturedUnlock(
+                timestampMillis = timestampMillis,
+                status = CaptureStatus.SKIPPED,
+                title = "Device Unlocked (Owner Mode)",
+                description = "Clean unlock with 0 failed attempts. Alert suppressed because Ignore Owner Unlocks is active (enroll your Owner Face to verify strangers even on PIN/biometric unlocks).",
+                reason = "Owner unlock alert suppressed (0 failed attempts, no Owner Face enrolled yet).",
             )
         }
 
@@ -353,32 +373,119 @@ class UnlockMonitoringCoordinator @Inject constructor(
         val outputFile = environment.createCaptureFile()
         when (val result = capturer.captureFrontPhoto(outputFile)) {
             is UnlockCaptureAttemptResult.Captured -> {
-                val event = SecurityEvent(
-                    title = "Device Unlocked",
-                    description = "User completed keyguard unlock (ACTION_USER_PRESENT) and front-camera vault photo was saved.",
-                    eventType = EventType.DEVICE_UNLOCK,
-                    detectionMethod = DetectionMethod.DETECTED,
-                    severity = EventSeverity.INFO,
-                    sourceModule = "ScreenAndUnlockReceiver",
-                    timestampMillis = timestampMillis,
-                    captureStatus = CaptureStatus.CAPTURED,
-                    captureFailureReason = null,
-                    photoPath = result.filePath,
-                    metadataNote = "Front camera capture stored in private vault",
+                if (!prefs.ignoreOwnerUnlocksEnabled) {
+                    return@withLock saveVaultPhotoEvent(
+                        filePath = result.filePath,
+                        timestampMillis = timestampMillis,
+                        title = "Device Unlocked",
+                        description = "User completed keyguard unlock (ACTION_USER_PRESENT) and front-camera vault photo was saved.",
+                        eventType = EventType.DEVICE_UNLOCK,
+                        severity = EventSeverity.INFO,
+                        triggerReason = "Device Unlocked (Front Camera)",
+                        failedAttemptsCount = if (hasRecentFailedAuth) 1 else 0,
+                        metadataNote = "Front camera capture stored in private vault",
+                        notifyUser = false,
+                        prefs = prefs,
+                    )
+                }
+
+                val thresholdPercent = prefs.ownerMatchThresholdPercent.coerceIn(
+                    FaceSignatureMatcher.MIN_MATCH_THRESHOLD_PERCENT,
+                    FaceSignatureMatcher.MAX_MATCH_THRESHOLD_PERCENT,
                 )
-                val photo = IntruderPhoto(
-                    filePath = result.filePath,
-                    triggerReason = "Device Unlocked (Front Camera)",
-                    failedAttemptsCount = 0,
-                    capturedWithConsent = true,
-                    timestampMillis = timestampMillis,
-                    isReviewed = false,
-                )
-                val (photoId, eventId) = securityRepository.recordIntruderPhotoWithEvent(
-                    photo = photo,
-                    event = event,
-                )
-                event.copy(id = eventId, relatedPhotoId = photoId)
+                val threshold = thresholdPercent / 100f
+                when (val outcome = ownerFaceVerifier.verifyCapturedPhoto(result.filePath, ownerTemplates, threshold)) {
+                    is OwnerVerificationOutcome.OwnerMatched -> {
+                        environment.deleteFileIfExists(result.filePath)
+                        if (hasRecentFailedAuth) {
+                            preferencesRepository.setLastFailedAuthAtMillis(0L)
+                        }
+                        val scorePct = (outcome.bestScore * 100f).toInt().coerceIn(0, 100)
+                        recordNonCapturedUnlock(
+                            timestampMillis = timestampMillis,
+                            status = CaptureStatus.SKIPPED,
+                            title = "Owner Unlock Verified",
+                            description = "Enrolled owner face recognized ($scorePct% ML accuracy ≥ $thresholdPercent% threshold). Intruder alert and vault photo were suppressed.",
+                            reason = "Owner recognized ($scorePct% ≥ $thresholdPercent% accuracy) — alert suppressed.",
+                        )
+                    }
+
+                    is OwnerVerificationOutcome.StrangerDetected -> {
+                        if (hasRecentFailedAuth) {
+                            preferencesRepository.setLastFailedAuthAtMillis(0L)
+                        }
+                        val scorePct = (outcome.bestScore * 100f).toInt().coerceIn(0, 100)
+                        saveVaultPhotoEvent(
+                            filePath = result.filePath,
+                            timestampMillis = timestampMillis,
+                            title = "Stranger Unlock Detected",
+                            description = "Device unlocked by an unrecognized face ($scorePct% ML match < $thresholdPercent% accuracy threshold across ${outcome.facesDetected} face(s)).",
+                            eventType = EventType.INTRUDER_CAPTURE,
+                            severity = EventSeverity.HIGH,
+                            triggerReason = "Stranger Unlock ($scorePct% ML match < $thresholdPercent%)",
+                            failedAttemptsCount = if (hasRecentFailedAuth) 1 else 0,
+                            metadataNote = "ML Face Accuracy: $scorePct% (Required: $thresholdPercent%)",
+                            notifyUser = true,
+                            prefs = prefs,
+                        )
+                    }
+
+                    OwnerVerificationOutcome.NoClearFaceDetected -> {
+                        if (hasRecentFailedAuth) {
+                            preferencesRepository.setLastFailedAuthAtMillis(0L)
+                            saveVaultPhotoEvent(
+                                filePath = result.filePath,
+                                timestampMillis = timestampMillis,
+                                title = "Suspicious Unlock After Failed Auth",
+                                description = "Device unlocked shortly after a failed password/PIN attempt, though no clear face was visible in frame.",
+                                eventType = EventType.INTRUDER_CAPTURE,
+                                severity = EventSeverity.HIGH,
+                                triggerReason = "Unlock After Failed Auth (Face Unclear)",
+                                failedAttemptsCount = 1,
+                                metadataNote = "Captured after recent failed authentication",
+                                notifyUser = true,
+                                prefs = prefs,
+                            )
+                        } else {
+                            environment.deleteFileIfExists(result.filePath)
+                            recordNonCapturedUnlock(
+                                timestampMillis = timestampMillis,
+                                status = CaptureStatus.SKIPPED,
+                                title = "Device Unlocked (Owner Mode)",
+                                description = "Clean unlock with 0 failed attempts and no clear stranger face in front-camera frame. Alert suppressed.",
+                                reason = "No clear face visible after clean unlock — alert suppressed.",
+                            )
+                        }
+                    }
+
+                    OwnerVerificationOutcome.NoProfileEnrolled -> {
+                        if (hasRecentFailedAuth) {
+                            preferencesRepository.setLastFailedAuthAtMillis(0L)
+                            saveVaultPhotoEvent(
+                                filePath = result.filePath,
+                                timestampMillis = timestampMillis,
+                                title = "Intruder Unlock After Failed Auth",
+                                description = "Device unlocked shortly after a failed authentication attempt. Front-camera photo saved to Intruder Vault.",
+                                eventType = EventType.INTRUDER_CAPTURE,
+                                severity = EventSeverity.HIGH,
+                                triggerReason = "Unlock After Failed Auth Attempt",
+                                failedAttemptsCount = 1,
+                                metadataNote = "Captured after failed authentication attempt",
+                                notifyUser = true,
+                                prefs = prefs,
+                            )
+                        } else {
+                            environment.deleteFileIfExists(result.filePath)
+                            recordNonCapturedUnlock(
+                                timestampMillis = timestampMillis,
+                                status = CaptureStatus.SKIPPED,
+                                title = "Device Unlocked (Owner Mode)",
+                                description = "Clean unlock with 0 failed attempts. Alert suppressed.",
+                                reason = "Owner unlock alert suppressed (0 failed attempts).",
+                            )
+                        }
+                    }
+                }
             }
 
             is UnlockCaptureAttemptResult.Unavailable -> {
@@ -401,14 +508,63 @@ class UnlockMonitoringCoordinator @Inject constructor(
         }
     }
 
+    private suspend fun saveVaultPhotoEvent(
+        filePath: String,
+        timestampMillis: Long,
+        title: String,
+        description: String,
+        eventType: EventType,
+        severity: EventSeverity,
+        triggerReason: String,
+        failedAttemptsCount: Int,
+        metadataNote: String,
+        notifyUser: Boolean,
+        prefs: com.padmakar.phonesehield.domain.model.SecurityPreferences,
+    ): SecurityEvent {
+        val event = SecurityEvent(
+            title = title,
+            description = description,
+            eventType = eventType,
+            detectionMethod = DetectionMethod.DETECTED,
+            severity = severity,
+            sourceModule = "ScreenAndUnlockReceiver",
+            timestampMillis = timestampMillis,
+            captureStatus = CaptureStatus.CAPTURED,
+            captureFailureReason = null,
+            photoPath = filePath,
+            metadataNote = metadataNote,
+        )
+        val photo = IntruderPhoto(
+            filePath = filePath,
+            triggerReason = triggerReason,
+            failedAttemptsCount = failedAttemptsCount,
+            capturedWithConsent = true,
+            timestampMillis = timestampMillis,
+            isReviewed = false,
+        )
+        val (photoId, eventId) = securityRepository.recordIntruderPhotoWithEvent(
+            photo = photo,
+            event = event,
+        )
+        if (notifyUser && prefs.suspiciousAlertsEnabled && prefs.notificationsEnabled) {
+            alertNotifier.notifyStrangerUnlock(
+                title = title,
+                body = description,
+            )
+        }
+        return event.copy(id = eventId, relatedPhotoId = photoId)
+    }
+
     private suspend fun recordNonCapturedUnlock(
         timestampMillis: Long,
         status: CaptureStatus,
         reason: String,
+        title: String = "Device Unlocked",
+        description: String = "User completed keyguard unlock (ACTION_USER_PRESENT). Photo status: ${status.displayName}.",
     ): SecurityEvent {
         val event = SecurityEvent(
-            title = "Device Unlocked",
-            description = "User completed keyguard unlock (ACTION_USER_PRESENT). Photo status: ${status.displayName}.",
+            title = title,
+            description = description,
             eventType = EventType.DEVICE_UNLOCK,
             detectionMethod = DetectionMethod.DETECTED,
             severity = EventSeverity.INFO,
@@ -430,5 +586,27 @@ class UnlockMonitoringCoordinator @Inject constructor(
             if (!environment.isKeyguardLocked()) return false
         }
         return environment.isKeyguardLocked()
+    }
+
+    private object NoOpOwnerFaceVerifier : OwnerFaceVerifier {
+        override suspend fun verifyCapturedPhoto(
+            filePath: String,
+            templates: List<OwnerFaceTemplate>,
+            threshold: Float,
+        ): OwnerVerificationOutcome = OwnerVerificationOutcome.NoProfileEnrolled
+
+        override suspend fun extractFaceTemplate(
+            filePath: String,
+            label: String,
+            nowMillis: Long,
+        ): OwnerFaceExtractionResult = OwnerFaceExtractionResult.NoFaceDetected
+    }
+
+    private object NoOpUnlockAlertNotifier : UnlockAlertNotifier {
+        override fun notifyStrangerUnlock(title: String, body: String) = Unit
+    }
+
+    companion object {
+        const val FAILED_AUTH_SUSPICIOUS_WINDOW_MILLIS = 120_000L
     }
 }

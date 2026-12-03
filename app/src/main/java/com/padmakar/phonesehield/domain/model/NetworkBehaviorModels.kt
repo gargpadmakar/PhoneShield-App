@@ -13,6 +13,12 @@ enum class BaselinePhase(val label: String) {
     ACTIVE_GUARD("Active Guard"),
 }
 
+enum class TrafficDirection(val label: String) {
+    OUTBOUND("Outbound (Tx)"),
+    INBOUND("Inbound (Rx)"),
+    COMBINED("Inbound + Outbound"),
+}
+
 data class AppNetworkBaseline(
     val packageName: String,
     val appName: String,
@@ -35,6 +41,16 @@ data class AppNetworkBaseline(
     val lastKilledTxBytes: Long,
     val lastRxBytes: Long,
     val totalLearnedTxBytes: Long,
+    val meanBackgroundRxBytes: Double = 0.0,
+    val m2BackgroundRxBytes: Double = 0.0,
+    val maxBackgroundRxBytes: Long = 0L,
+    val meanKilledRxBytes: Double = 0.0,
+    val m2KilledRxBytes: Double = 0.0,
+    val maxKilledRxBytes: Long = 0L,
+    val lastForegroundRxBytes: Long = 0L,
+    val lastBackgroundRxBytes: Long = 0L,
+    val lastKilledRxBytes: Long = 0L,
+    val totalLearnedRxBytes: Long = 0L,
     val isAllowlisted: Boolean = false,
 ) {
     val backgroundStdDev: Double
@@ -42,6 +58,18 @@ data class AppNetworkBaseline(
 
     val killedStdDev: Double
         get() = if (sampleCount > 1) sqrt((m2KilledTxBytes / (sampleCount - 1)).coerceAtLeast(0.0)) else 0.0
+
+    val backgroundRxStdDev: Double
+        get() = if (sampleCount > 1) sqrt((m2BackgroundRxBytes / (sampleCount - 1)).coerceAtLeast(0.0)) else 0.0
+
+    val killedRxStdDev: Double
+        get() = if (sampleCount > 1) sqrt((m2KilledRxBytes / (sampleCount - 1)).coerceAtLeast(0.0)) else 0.0
+
+    val totalLastTxBytes: Long
+        get() = lastForegroundTxBytes + lastBackgroundTxBytes + lastKilledTxBytes
+
+    val totalLastRxBytes: Long
+        get() = (lastForegroundRxBytes + lastBackgroundRxBytes + lastKilledRxBytes).coerceAtLeast(lastRxBytes)
 
     val isBaselineReady: Boolean
         get() = distinctDaysCount >= REQUIRED_LEARNING_DAYS && sampleCount >= MIN_SAMPLES_FOR_BASELINE
@@ -68,9 +96,20 @@ data class NetworkDataSample(
     val wifiTxBytes: Long,
     val mobileTxBytes: Long,
     val dominantState: AppExecutionState,
+    val foregroundRxBytes: Long = 0L,
+    val backgroundRxBytes: Long = 0L,
+    val killedStateRxBytes: Long = 0L,
+    val wifiRxBytes: Long = 0L,
+    val mobileRxBytes: Long = 0L,
 ) {
+    val totalTxBytes: Long
+        get() = foregroundTxBytes + backgroundTxBytes + killedStateTxBytes
+
     val nonForegroundTxBytes: Long
         get() = backgroundTxBytes + killedStateTxBytes
+
+    val nonForegroundRxBytes: Long
+        get() = backgroundRxBytes + killedStateRxBytes
 }
 
 data class NetworkAnomaly(
@@ -86,6 +125,10 @@ data class NetworkAnomaly(
     val baselineMaxTxBytes: Long,
     val severity: EventSeverity,
     val reason: String,
+    val direction: TrafficDirection = TrafficDirection.OUTBOUND,
+    val observedRxBytes: Long = 0L,
+    val baselineMeanRxBytes: Long = 0L,
+    val baselineMaxRxBytes: Long = 0L,
     val isAcknowledged: Boolean = false,
 )
 

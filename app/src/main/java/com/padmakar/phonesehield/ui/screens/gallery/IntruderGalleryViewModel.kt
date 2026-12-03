@@ -2,6 +2,8 @@ package com.padmakar.phonesehield.ui.screens.gallery
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.padmakar.phonesehield.core.camera.OwnerFaceExtractionResult
+import com.padmakar.phonesehield.core.camera.OwnerFaceVerifier
 import com.padmakar.phonesehield.core.camera.UnlockMonitoringCoordinator
 import com.padmakar.phonesehield.core.security.PermissionStatusChecker
 import com.padmakar.phonesehield.core.storage.IntruderImageStorage
@@ -58,6 +60,10 @@ data class IntruderGalleryUiState(
     val viewingPhoto: IntruderPhoto? = null,
     val viewingEventDetail: SecurityEvent? = null,
     val showCameraCapture: Boolean = false,
+    val showOwnerEnrollCamera: Boolean = false,
+    val ignoreOwnerUnlocksEnabled: Boolean = true,
+    val ownerFaceEnrolledCount: Int = 0,
+    val ownerMatchThresholdPercent: Int = 65,
     val statusMessage: String? = null,
     val isLoading: Boolean = true,
 ) {
@@ -86,6 +92,7 @@ class IntruderGalleryViewModel @Inject constructor(
     private val imageStorage: IntruderImageStorage,
     private val monitoringController: MonitoringController,
     private val unlockMonitoringCoordinator: UnlockMonitoringCoordinator,
+    private val ownerFaceVerifier: OwnerFaceVerifier,
 ) : ViewModel() {
 
     private val permissionsFlow = MutableStateFlow(permissionChecker.getSnapshot())
@@ -94,6 +101,7 @@ class IntruderGalleryViewModel @Inject constructor(
     private val viewingPhotoId = MutableStateFlow<Long?>(null)
     private val viewingEventId = MutableStateFlow<Long?>(null)
     private val showCameraCapture = MutableStateFlow(false)
+    private val showOwnerEnrollCamera = MutableStateFlow(false)
     private val statusMessage = MutableStateFlow<String?>(null)
 
     private val coreDataFlow = combine(
@@ -115,13 +123,20 @@ class IntruderGalleryViewModel @Inject constructor(
         RuntimeGalleryFlags(running, cameraFgs, filter, photoId, eventId)
     }
 
+    private val overlayModalsFlow = combine(
+        showCameraCapture,
+        showOwnerEnrollCamera,
+        statusMessage,
+    ) { cameraOpen, ownerEnrollOpen, message ->
+        Triple(cameraOpen, ownerEnrollOpen, message)
+    }
+
     val uiState: StateFlow<IntruderGalleryUiState> = combine(
         coreDataFlow,
         runtimeFlagsFlow,
         pageLimitFlow,
-        showCameraCapture,
-        statusMessage,
-    ) { core, flags, limit, cameraOpen, message ->
+        overlayModalsFlow,
+    ) { core, flags, limit, (cameraOpen, ownerEnrollOpen, message) ->
         val photosById = core.photos.associateBy { it.id }
         val photosByEventId = core.photos.filter { it.eventId != null }.associateBy { it.eventId!! }
 
@@ -176,6 +191,10 @@ class IntruderGalleryViewModel @Inject constructor(
             viewingPhoto = core.photos.firstOrNull { it.id == flags.viewingPhotoId },
             viewingEventDetail = sortedItems.firstOrNull { it.event.id == flags.viewingEventId }?.event,
             showCameraCapture = cameraOpen,
+            showOwnerEnrollCamera = ownerEnrollOpen,
+            ignoreOwnerUnlocksEnabled = core.prefs.ignoreOwnerUnlocksEnabled,
+            ownerFaceEnrolledCount = core.prefs.ownerFaceTemplates.size,
+            ownerMatchThresholdPercent = core.prefs.ownerMatchThresholdPercent,
             statusMessage = message,
             isLoading = false,
         )
@@ -382,6 +401,98 @@ class IntruderGalleryViewModel @Inject constructor(
             viewingPhotoId.value = null
             statusMessage.value = "All intruder images deleted from app-private vault."
         }
+    }
+
+    fun openOwnerFaceEnrollment() {
+        refreshPermissions()
+        val snap = permissionsFlow.value
+        if (!snap.hasFrontCamera) {
+            statusMessage.value = "Front camera unavailable on this device."
+            return
+        }
+        if (!snap.hasCameraPermission) {
+            statusMessage.value = "Camera permission is required to enroll your Owner Face."
+            return
+        }
+        showOwnerEnrollCamera.value = true
+    }
+
+    fun closeOwnerFaceEnrollment() {
+        showOwnerEnrollCamera.value = false
+    }
+
+    fun onOwnerFaceCaptured(filePath: String) {
+        showOwnerEnrollCamera.value = false
+        viewModelScope.launch {
+            val currentCount = preferencesRepository.observePreferences().first().ownerFaceTemplates.size
+            val result = ownerFaceVerifier.extractFaceTemplate(
+                filePath = filePath,
+                label = "Owner Angle ${currentCount + 1}",
+            )
+            withContext(Dispatchers.IO) {
+                imageStorage.deleteFileAtPath(filePath)
+            }
+            when (result) {
+                is OwnerFaceExtractionResult.Success -> {
+                    preferencesRepository.addOwnerFaceTemplate(result.template)
+                    val newCount = preferencesRepository.observePreferences().first().ownerFaceTemplates.size
+                    statusMessage.value =
+                        "Owner face saved ($newCount/5). Future unlocks matching you will not alert."
+                }
+                OwnerFaceExtractionResult.NoFaceDetected -> {
+                    statusMessage.value = "No clear face detected. Please try again in good light."
+                }
+                is OwnerFaceExtractionResult.MultipleFacesDetected -> {
+                    statusMessage.value = "${result.count} faces detected. Ensure only your face is visible."
+                }
+                is OwnerFaceExtractionResult.Error -> {
+                    statusMessage.value = result.reason
+                }
+            }
+        }
+    }
+
+    fun onOwnerEnrollFailed(error: String) {
+        showOwnerEnrollCamera.value = false
+        statusMessage.value = error
+    }
+
+    fun markPhotoAsOwnerAndDismiss(photo: IntruderPhoto) {
+        viewModelScope.launch {
+            val result = ownerFaceVerifier.extractFaceTemplate(
+                filePath = photo.filePath,
+                label = "Vault Confirmed Owner",
+            )
+            when (result) {
+                is OwnerFaceExtractionResult.Success -> {
+                    preferencesRepository.addOwnerFaceTemplate(result.template)
+                    val path = securityRepository.deleteIntruderPhoto(photo.id)
+                    withContext(Dispatchers.IO) {
+                        imageStorage.deleteFileAtPath(path)
+                    }
+                    if (viewingPhotoId.value == photo.id) {
+                        viewingPhotoId.value = null
+                    }
+                    statusMessage.value =
+                        "Added angle to Owner Face Profile & dismissed false alert."
+                }
+                OwnerFaceExtractionResult.NoFaceDetected -> {
+                    statusMessage.value =
+                        "Could not detect a clear face in this photo. You can mark it Reviewed or delete it."
+                }
+                is OwnerFaceExtractionResult.MultipleFacesDetected -> {
+                    statusMessage.value =
+                        "Multiple faces in photo — enroll a solo Owner Face angle in Settings instead."
+                }
+                is OwnerFaceExtractionResult.Error -> {
+                    statusMessage.value = result.reason
+                }
+            }
+        }
+    }
+
+    fun showStatusMessage(message: String) {
+        statusMessage.value = message
     }
 
     fun dismissStatusMessage() {

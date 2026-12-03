@@ -6,6 +6,7 @@ import com.padmakar.phonesehield.domain.model.CaptureStatus
 import com.padmakar.phonesehield.domain.model.DetectionMethod
 import com.padmakar.phonesehield.domain.model.EventSeverity
 import com.padmakar.phonesehield.domain.model.EventType
+import com.padmakar.phonesehield.domain.model.TrafficDirection
 
 class SecurityTypeConverters {
     @TypeConverter
@@ -42,4 +43,11 @@ class SecurityTypeConverters {
     @TypeConverter
     fun toAppExecutionState(value: String): AppExecutionState =
         runCatching { AppExecutionState.valueOf(value) }.getOrDefault(AppExecutionState.BACKGROUND)
+
+    @TypeConverter
+    fun fromTrafficDirection(direction: TrafficDirection): String = direction.name
+
+    @TypeConverter
+    fun toTrafficDirection(value: String): TrafficDirection =
+        runCatching { TrafficDirection.valueOf(value) }.getOrDefault(TrafficDirection.OUTBOUND)
 }

@@ -6,6 +6,7 @@ import com.padmakar.phonesehield.domain.model.AppExecutionState
 import com.padmakar.phonesehield.domain.model.AppNetworkBaseline
 import com.padmakar.phonesehield.domain.model.BaselinePhase
 import com.padmakar.phonesehield.domain.model.EventSeverity
+import com.padmakar.phonesehield.domain.model.TrafficDirection
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -23,6 +24,9 @@ class NetworkAnomalyAnalyzerTest {
         foregroundTxBytes: Long = 0L,
         backgroundTxBytes: Long = 0L,
         killedStateTxBytes: Long = 0L,
+        foregroundRxBytes: Long = 0L,
+        backgroundRxBytes: Long = 0L,
+        killedStateRxBytes: Long = 0L,
         isDormantOrKilled: Boolean = false,
         localHourOfDay: Int = 14,
     ) = RawAppNetworkObservation(
@@ -35,9 +39,14 @@ class NetworkAnomalyAnalyzerTest {
         foregroundTxBytes = foregroundTxBytes,
         backgroundTxBytes = backgroundTxBytes,
         killedStateTxBytes = killedStateTxBytes,
-        totalRxBytes = 1_024L,
+        totalRxBytes = foregroundRxBytes + backgroundRxBytes + killedStateRxBytes,
         wifiTxBytes = foregroundTxBytes + backgroundTxBytes + killedStateTxBytes,
         mobileTxBytes = 0L,
+        foregroundRxBytes = foregroundRxBytes,
+        backgroundRxBytes = backgroundRxBytes,
+        killedStateRxBytes = killedStateRxBytes,
+        wifiRxBytes = foregroundRxBytes + backgroundRxBytes + killedStateRxBytes,
+        mobileRxBytes = 0L,
         isDormantOrKilled = isDormantOrKilled,
         localHourOfDay = localHourOfDay,
         dayEpoch = dayEpoch,
@@ -251,5 +260,93 @@ class NetworkAnomalyAnalyzerTest {
         )
         assertTrue(duplicate.updatedBaselines.isEmpty())
         assertTrue(duplicate.recordedSamples.isEmpty())
+    }
+
+    @Test
+    fun `flags killed-state inbound rx download spike and bidirectional spikes without poisoning rx baseline`() {
+        var baselines = emptyMap<String, AppNetworkBaseline>()
+        val baseTime = 1_700_000_000_000L
+
+        // Train 3 days / 6 samples with 0 B killed RX and 20 KB background RX
+        for (i in 0 until 6) {
+            val day = 20_020L + (i / 2)
+            val ts = baseTime + (i + 1) * 45_000_000L
+            val res = analyzer.analyzeSweep(
+                observations = listOf(
+                    obs(
+                        packageName = "com.example.updater",
+                        appName = "SilentDownloader",
+                        dayEpoch = day,
+                        windowEndMillis = ts,
+                        backgroundRxBytes = 20_000L,
+                        killedStateRxBytes = 0L,
+                        isDormantOrKilled = true,
+                    )
+                ),
+                existingBaselines = baselines,
+                latestAnomalyTimestamps = emptyMap(),
+                trustedPackages = emptySet(),
+                nowMillis = ts,
+            )
+            baselines = baselines + res.updatedBaselines.associateBy { it.packageName }
+        }
+
+        val mature = baselines.getValue("com.example.updater")
+        assertTrue(mature.isBaselineReady)
+        assertEquals(0.0, mature.meanKilledRxBytes, 0.01)
+
+        // Sudden 4 MB killed-state INBOUND payload (e.g. silent APK/payload download while killed)
+        val rxSpikeTs = baseTime + 320_000_000L
+        val rxSpikeRes = analyzer.analyzeSweep(
+            observations = listOf(
+                obs(
+                    packageName = "com.example.updater",
+                    appName = "SilentDownloader",
+                    dayEpoch = 20_023L,
+                    windowEndMillis = rxSpikeTs,
+                    killedStateRxBytes = 4L * 1024L * 1024L,
+                    isDormantOrKilled = true,
+                    localHourOfDay = 3,
+                )
+            ),
+            existingBaselines = baselines,
+            latestAnomalyTimestamps = emptyMap(),
+            trustedPackages = emptySet(),
+            nowMillis = rxSpikeTs,
+        )
+        assertEquals(1, rxSpikeRes.detectedAnomalies.size)
+        val rxAnomaly = rxSpikeRes.detectedAnomalies.single()
+        assertEquals(TrafficDirection.INBOUND, rxAnomaly.direction)
+        assertEquals(AppExecutionState.KILLED, rxAnomaly.stateAtTransmission)
+        assertEquals(EventSeverity.CRITICAL, rxAnomaly.severity)
+        assertEquals(4L * 1024L * 1024L, rxAnomaly.observedRxBytes)
+
+        // Baseline must stay unpoisoned
+        val afterRxSpike = rxSpikeRes.updatedBaselines.single()
+        assertEquals(0.0, afterRxSpike.meanKilledRxBytes, 0.01)
+        assertEquals(0L, afterRxSpike.maxKilledRxBytes)
+        assertEquals(4L * 1024L * 1024L, afterRxSpike.lastKilledRxBytes)
+
+        // Bidirectional spike (both killed TX and killed RX)
+        val bothTs = rxSpikeTs + 10_000_000L
+        val bothRes = analyzer.analyzeSweep(
+            observations = listOf(
+                obs(
+                    packageName = "com.example.updater",
+                    appName = "SilentDownloader",
+                    dayEpoch = 20_024L,
+                    windowEndMillis = bothTs,
+                    killedStateTxBytes = 2L * 1024L * 1024L,
+                    killedStateRxBytes = 3L * 1024L * 1024L,
+                    isDormantOrKilled = true,
+                )
+            ),
+            existingBaselines = baselines,
+            latestAnomalyTimestamps = emptyMap(),
+            trustedPackages = emptySet(),
+            nowMillis = bothTs,
+        )
+        assertEquals(1, bothRes.detectedAnomalies.size)
+        assertEquals(TrafficDirection.COMBINED, bothRes.detectedAnomalies.single().direction)
     }
 }

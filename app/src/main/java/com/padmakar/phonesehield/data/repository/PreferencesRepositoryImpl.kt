@@ -1,5 +1,6 @@
 package com.padmakar.phonesehield.data.repository
 
+import com.padmakar.phonesehield.core.camera.OwnerFaceTemplate
 import com.padmakar.phonesehield.data.local.datastore.SecurityPreferencesDataSource
 import com.padmakar.phonesehield.domain.model.SecurityPreferences
 import com.padmakar.phonesehield.domain.model.ThemeMode
@@ -53,6 +54,21 @@ class PreferencesRepositoryImpl @Inject constructor(
 
     override suspend fun setLastNetworkSweepMillis(timestampMillis: Long) =
         dataSource.setLastNetworkSweepMillis(timestampMillis)
+
+    override suspend fun setIgnoreOwnerUnlocksEnabled(enabled: Boolean) =
+        dataSource.setIgnoreOwnerUnlocksEnabled(enabled)
+
+    override suspend fun addOwnerFaceTemplate(template: OwnerFaceTemplate) =
+        dataSource.addOwnerFaceTemplate(template)
+
+    override suspend fun clearOwnerFaceTemplates() =
+        dataSource.clearOwnerFaceTemplates()
+
+    override suspend fun setLastFailedAuthAtMillis(timestampMillis: Long) =
+        dataSource.setLastFailedAuthAtMillis(timestampMillis)
+
+    override suspend fun setOwnerMatchThresholdPercent(percent: Int) =
+        dataSource.setOwnerMatchThresholdPercent(percent)
 
     override suspend fun resetAllPreferences() = dataSource.resetAllPreferences()
 }

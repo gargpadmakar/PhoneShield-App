@@ -119,7 +119,7 @@ fun DataGuardOverviewCard(
                         },
                     )
                     Text(
-                        text = "App Data Transmit Baseline Guard",
+                        text = "App Data Guard (Inbound & Outbound)",
                         style = MaterialTheme.typography.titleMedium,
                         color = MaterialTheme.colorScheme.onSurface,
                     )
@@ -146,7 +146,7 @@ fun DataGuardOverviewCard(
 
             if (!hasUsageAccess) {
                 Text(
-                    text = "Grant Usage Access so PhoneShield can inspect per-app transmit buckets via Android NetworkStatsManager and distinguish foreground, background, and killed/dormant uploads.",
+                    text = "Grant Usage Access so PhoneShield can inspect per-app Outbound (Tx / upload) and Inbound (Rx / download) buckets via Android NetworkStatsManager across foreground, background, and killed/dormant states.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -165,9 +165,9 @@ fun DataGuardOverviewCard(
             } else {
                 Text(
                     text = if (summary.isGuardActive) {
-                        "${summary.baselinedAppsCount} app(s) have completed the ${summary.requiredLearningDays}-day behavioral baseline (${summary.monitoredAppsCount} tracked, ${summary.totalSamplesCollected} samples). Background and killed-state spikes are flagged automatically."
+                        "${summary.baselinedAppsCount} app(s) completed the ${summary.requiredLearningDays}-day behavioral baseline (${summary.monitoredAppsCount} tracked, ${summary.totalSamplesCollected} samples). Both Outbound (Tx) and Inbound (Rx) spikes in background/killed states are flagged automatically."
                     } else {
-                        "Collecting multi-day baseline telemetry (Day ${summary.learningProgressDays} of ${summary.requiredLearningDays}). After ${summary.requiredLearningDays} days and 6+ samples per app, PhoneShield flags unusual background or killed-state uploads."
+                        "Learning multi-day Inbound (Rx) & Outbound (Tx) baselines (Day ${summary.learningProgressDays} of ${summary.requiredLearningDays}). After ${summary.requiredLearningDays} days and 6+ samples per app, unusual background or killed-state traffic is flagged."
                     },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -302,7 +302,7 @@ fun NetworkAnomalyCard(
                 }
 
                 StatusBadge(
-                    label = "${anomaly.stateAtTransmission.label} • ${if (isCritical) "Critical" else anomaly.severity.displayName}",
+                    label = "${anomaly.stateAtTransmission.label} • ${anomaly.direction.label} • ${if (isCritical) "Critical" else anomaly.severity.displayName}",
                     tone = if (anomaly.isAcknowledged) BadgeTone.SUCCESS else BadgeTone.DANGER,
                     showDot = !anomaly.isAcknowledged,
                 )
@@ -318,22 +318,42 @@ fun NetworkAnomalyCard(
                 shape = MaterialTheme.shapes.small,
                 color = MaterialTheme.colorScheme.surfaceContainerLow,
             ) {
-                Row(
+                Column(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 10.dp, vertical = 8.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
                 ) {
-                    Text(
-                        text = "Observed Tx: ${formatNetworkBytes(anomaly.observedTxBytes)}",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = securityColors.alertRed,
-                    )
-                    Text(
-                        text = "Baseline Avg: ${formatNetworkBytes(anomaly.baselineMeanTxBytes)}",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            text = "Outbound (Tx ↑): ${formatNetworkBytes(anomaly.observedTxBytes)}",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (anomaly.observedTxBytes > 0L) securityColors.alertRed else MaterialTheme.colorScheme.onSurface,
+                        )
+                        Text(
+                            text = "Avg: ${formatNetworkBytes(anomaly.baselineMeanTxBytes)}",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            text = "Inbound (Rx ↓): ${formatNetworkBytes(anomaly.observedRxBytes)}",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (anomaly.observedRxBytes > 0L) securityColors.alertRed else MaterialTheme.colorScheme.onSurface,
+                        )
+                        Text(
+                            text = "Avg: ${formatNetworkBytes(anomaly.baselineMeanRxBytes)}",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                 }
             }
 
@@ -393,12 +413,15 @@ fun AppNetworkBaselineCard(
         else -> "Learning ${baseline.distinctDaysCount}/${AppNetworkBaseline.REQUIRED_LEARNING_DAYS}d"
     }
 
+    val hasKilledTraffic = !baseline.isAllowlisted &&
+        (baseline.lastKilledTxBytes > 0L || baseline.lastKilledRxBytes > 0L)
+
     Card(
         shape = MaterialTheme.shapes.medium,
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
         border = BorderStroke(
             width = 1.dp,
-            color = if (!baseline.isAllowlisted && baseline.lastKilledTxBytes > 0L) {
+            color = if (hasKilledTraffic) {
                 securityColors.standbyAmber.copy(alpha = 0.55f)
             } else {
                 securityColors.cardBorder
@@ -460,23 +483,56 @@ fun AppNetworkBaselineCard(
                 )
             }
 
-            FlowRow(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                MetricChip(
-                    label = "Killed Tx: ${formatNetworkBytes(baseline.lastKilledTxBytes)}",
-                    highlight = baseline.lastKilledTxBytes > 0L && !baseline.isAllowlisted,
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    text = "Outbound (Tx ↑)",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                MetricChip(
-                    label = "Bg Tx: ${formatNetworkBytes(baseline.lastBackgroundTxBytes)}",
-                    highlight = false,
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    MetricChip(
+                        label = "Killed: ${formatNetworkBytes(baseline.lastKilledTxBytes)}",
+                        highlight = baseline.lastKilledTxBytes > 0L && !baseline.isAllowlisted,
+                    )
+                    MetricChip(
+                        label = "Bg: ${formatNetworkBytes(baseline.lastBackgroundTxBytes)}",
+                        highlight = false,
+                    )
+                    MetricChip(
+                        label = "Fg: ${formatNetworkBytes(baseline.lastForegroundTxBytes)}",
+                        highlight = false,
+                    )
+                }
+            }
+
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(
+                    text = "Inbound (Rx ↓)",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                MetricChip(
-                    label = "Fg Tx: ${formatNetworkBytes(baseline.lastForegroundTxBytes)}",
-                    highlight = false,
-                )
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    MetricChip(
+                        label = "Killed: ${formatNetworkBytes(baseline.lastKilledRxBytes)}",
+                        highlight = baseline.lastKilledRxBytes > 0L && !baseline.isAllowlisted,
+                    )
+                    MetricChip(
+                        label = "Bg: ${formatNetworkBytes(baseline.lastBackgroundRxBytes)}",
+                        highlight = false,
+                    )
+                    MetricChip(
+                        label = "Fg: ${formatNetworkBytes(baseline.lastForegroundRxBytes)}",
+                        highlight = false,
+                    )
+                }
             }
 
             FlowRow(
@@ -485,10 +541,12 @@ fun AppNetworkBaselineCard(
                 verticalArrangement = Arrangement.Center,
             ) {
                 Text(
-                    text = "Learned avg: Bg ${formatNetworkBytes(baseline.meanBackgroundTxBytes.toLong())} • Killed ${formatNetworkBytes(baseline.meanKilledTxBytes.toLong())}",
+                    text = "Learned avg — Out: Bg ${formatNetworkBytes(baseline.meanBackgroundTxBytes.toLong())} / Killed ${formatNetworkBytes(baseline.meanKilledTxBytes.toLong())} • In: Bg ${formatNetworkBytes(baseline.meanBackgroundRxBytes.toLong())} / Killed ${formatNetworkBytes(baseline.meanKilledRxBytes.toLong())}",
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.align(Alignment.CenterVertically),
+                    modifier = Modifier
+                        .weight(1f, fill = false)
+                        .align(Alignment.CenterVertically),
                 )
                 TextButton(
                     onClick = onToggleAllowlist,
@@ -556,7 +614,7 @@ fun AppNetworkSamplesDialog(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Text(
-                    text = "Phase: ${baseline.phase.label} (${baseline.distinctDaysCount}/${AppNetworkBaseline.REQUIRED_LEARNING_DAYS} days, ${baseline.sampleCount} samples) • Total learned Tx: ${formatNetworkBytes(baseline.totalLearnedTxBytes)}",
+                    text = "Phase: ${baseline.phase.label} (${baseline.distinctDaysCount}/${AppNetworkBaseline.REQUIRED_LEARNING_DAYS} days, ${baseline.sampleCount} samples)\nTotal Learned — Outbound (Tx): ${formatNetworkBytes(baseline.totalLearnedTxBytes)} • Inbound (Rx): ${formatNetworkBytes(baseline.totalLearnedRxBytes)}",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -564,7 +622,7 @@ fun AppNetworkSamplesDialog(
 
                 if (samples.isEmpty()) {
                     Text(
-                        text = "No non-zero transmit windows recorded for this app yet.",
+                        text = "No non-zero inbound or outbound windows recorded for this app yet.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -610,12 +668,17 @@ fun AppNetworkSamplesDialog(
                                         )
                                     }
                                     Text(
-                                        text = "Killed Tx: ${formatNetworkBytes(sample.killedStateTxBytes)} • Bg Tx: ${formatNetworkBytes(sample.backgroundTxBytes)} • Fg Tx: ${formatNetworkBytes(sample.foregroundTxBytes)}",
+                                        text = "Outbound (Tx ↑): Killed ${formatNetworkBytes(sample.killedStateTxBytes)} • Bg ${formatNetworkBytes(sample.backgroundTxBytes)} • Fg ${formatNetworkBytes(sample.foregroundTxBytes)}",
                                         style = MaterialTheme.typography.bodySmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
                                     Text(
-                                        text = "Wi-Fi Tx: ${formatNetworkBytes(sample.wifiTxBytes)} • Mobile Tx: ${formatNetworkBytes(sample.mobileTxBytes)} • Rx: ${formatNetworkBytes(sample.totalRxBytes)}",
+                                        text = "Inbound (Rx ↓): Killed ${formatNetworkBytes(sample.killedStateRxBytes)} • Bg ${formatNetworkBytes(sample.backgroundRxBytes)} • Fg ${formatNetworkBytes(sample.foregroundRxBytes)}",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                    Text(
+                                        text = "Wi-Fi (Out/In): ${formatNetworkBytes(sample.wifiTxBytes)} / ${formatNetworkBytes(sample.wifiRxBytes)} • Mobile (Out/In): ${formatNetworkBytes(sample.mobileTxBytes)} / ${formatNetworkBytes(sample.mobileRxBytes)}",
                                         style = MaterialTheme.typography.labelSmall,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )

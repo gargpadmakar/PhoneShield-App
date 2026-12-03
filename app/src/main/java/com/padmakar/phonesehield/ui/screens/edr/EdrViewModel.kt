@@ -113,7 +113,12 @@ data class EdrUiState(
     val filteredBaselines: List<AppNetworkBaseline>
         get() = when (dataGuardFilter) {
             DataGuardFilter.ANOMALIES_AND_KILLED -> networkBaselines.filter {
-                it.lastKilledTxBytes > 0L || it.lastBackgroundTxBytes > 0L || it.totalLearnedTxBytes > 0L
+                it.lastKilledTxBytes > 0L ||
+                    it.lastKilledRxBytes > 0L ||
+                    it.lastBackgroundTxBytes > 0L ||
+                    it.lastBackgroundRxBytes > 0L ||
+                    it.totalLearnedTxBytes > 0L ||
+                    it.totalLearnedRxBytes > 0L
             }
             DataGuardFilter.BASELINED -> networkBaselines.filter { it.isBaselineReady }
             DataGuardFilter.LEARNING -> networkBaselines.filter { !it.isBaselineReady }
@@ -336,9 +341,9 @@ class EdrViewModel @Inject constructor(
                     "Network telemetry was just sampled seconds ago. Try again shortly."
                 is NetworkSweepRunResult.Completed -> {
                     if (outcome.anomaliesDetected.isNotEmpty()) {
-                        "Data Guard detected ${outcome.anomaliesDetected.size} unusual background/killed upload(s) across ${outcome.sampledAppsCount} apps."
+                        "Data Guard detected ${outcome.anomaliesDetected.size} unusual inbound/outbound spike(s) across ${outcome.sampledAppsCount} apps."
                     } else {
-                        "Sampled ${outcome.sampledAppsCount} apps cleanly into multi-day Data Guard baseline."
+                        "Sampled ${outcome.sampledAppsCount} apps (Inbound Rx & Outbound Tx) into Data Guard baseline."
                     }
                 }
             }

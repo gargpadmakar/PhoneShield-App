@@ -134,6 +134,7 @@ class ViewModelUnitTest {
         prefsRepo.setChargerUnplugAlertEnabled(true)
         prefsRepo.setAutoSirenOnFailedAuth(true)
         prefsRepo.setPackageTrusted("com.example.sideload", true)
+        prefsRepo.setOwnerMatchThresholdPercent(80)
 
         val updated = prefsRepo.observePreferences().first()
         assertEquals(ThemeMode.LIGHT, updated.themeMode)
@@ -145,6 +146,7 @@ class ViewModelUnitTest {
         assertEquals(true, updated.chargerUnplugAlertEnabled)
         assertEquals(true, updated.autoSirenOnFailedAuth)
         assertEquals(setOf("com.example.sideload"), updated.trustedPackages)
+        assertEquals(80, updated.ownerMatchThresholdPercent)
 
         prefsRepo.resetAllPreferences()
         val reset = prefsRepo.observePreferences().first()
@@ -157,6 +159,7 @@ class ViewModelUnitTest {
         assertEquals(false, reset.chargerUnplugAlertEnabled)
         assertEquals(false, reset.autoSirenOnFailedAuth)
         assertEquals(emptySet<String>(), reset.trustedPackages)
+        assertEquals(65, reset.ownerMatchThresholdPercent)
     }
 
     @Test
@@ -398,10 +401,12 @@ class ViewModelUnitTest {
                 m2KilledTxBytes = 0.0,
                 maxKilledTxBytes = 0L,
                 lastForegroundTxBytes = 0L,
-                lastBackgroundTxBytes = 100L,
+                lastBackgroundTxBytes = if (idx == 25) 0L else 100L,
                 lastKilledTxBytes = if (idx <= 2) 50_000L else 0L,
-                lastRxBytes = 0L,
-                totalLearnedTxBytes = 500L,
+                lastRxBytes = if (idx == 25) 45_000L else 0L,
+                totalLearnedTxBytes = if (idx == 25) 0L else 500L,
+                lastKilledRxBytes = if (idx == 25) 45_000L else 0L,
+                totalLearnedRxBytes = if (idx == 25) 45_000L else 0L,
             )
         }
         val dgState = edrState.copy(
@@ -410,6 +415,7 @@ class ViewModelUnitTest {
             baselinesLimit = EdrViewModel.APPS_PAGE_SIZE,
         )
         assertEquals(20, dgState.pagedBaselines.size)
+        assertEquals(25, dgState.filteredBaselines.size)
         assertEquals(true, dgState.hasMoreBaselines)
         assertEquals(5, dgState.copy(dataGuardFilter = DataGuardFilter.BASELINED).filteredBaselines.size)
         assertEquals(20, dgState.copy(dataGuardFilter = DataGuardFilter.LEARNING).filteredBaselines.size)

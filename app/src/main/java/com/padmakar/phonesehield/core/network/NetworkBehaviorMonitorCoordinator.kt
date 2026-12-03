@@ -106,7 +106,7 @@ class NetworkBehaviorMonitorCoordinator @Inject constructor(
                     severity = anomaly.severity,
                     sourceModule = "NetworkDataGuard",
                     timestampMillis = anomaly.detectedAtMillis,
-                    metadataNote = "package=${anomaly.packageName};state=${anomaly.stateAtTransmission.name};tx=${anomaly.observedTxBytes}",
+                    metadataNote = "package=${anomaly.packageName};dir=${anomaly.direction.name};state=${anomaly.stateAtTransmission.name};tx=${anomaly.observedTxBytes};rx=${anomaly.observedRxBytes}",
                 )
             )
         }
@@ -114,15 +114,23 @@ class NetworkBehaviorMonitorCoordinator @Inject constructor(
         if (analysis.detectedAnomalies.isNotEmpty() && prefs.notificationsEnabled && prefs.suspiciousAlertsEnabled) {
             val top = analysis.detectedAnomalies.first()
             val extraCount = analysis.detectedAnomalies.size - 1
+            val primaryBytes = when (top.direction) {
+                com.padmakar.phonesehield.domain.model.TrafficDirection.INBOUND ->
+                    "Rx ${formatNetworkBytes(top.observedRxBytes)}"
+                com.padmakar.phonesehield.domain.model.TrafficDirection.OUTBOUND ->
+                    "Tx ${formatNetworkBytes(top.observedTxBytes)}"
+                com.padmakar.phonesehield.domain.model.TrafficDirection.COMBINED ->
+                    "Tx ${formatNetworkBytes(top.observedTxBytes)} / Rx ${formatNetworkBytes(top.observedRxBytes)}"
+            }
             val title = if (extraCount > 0) {
                 "Unusual Background Data (${analysis.detectedAnomalies.size} apps)"
             } else {
-                "Unusual ${top.stateAtTransmission.label} Upload: ${top.appName}"
+                "Unusual ${top.stateAtTransmission.label} ${top.direction.label}: ${top.appName}"
             }
             val body = if (extraCount > 0) {
-                "${top.appName} transmitted ${formatNetworkBytes(top.observedTxBytes)} (${top.stateAtTransmission.label}) + $extraCount more app(s)."
+                "${top.appName} had $primaryBytes (${top.stateAtTransmission.label}) + $extraCount more app(s)."
             } else {
-                "${top.appName} transmitted ${formatNetworkBytes(top.observedTxBytes)} while ${top.stateAtTransmission.label.lowercase()}."
+                "${top.appName} recorded $primaryBytes while ${top.stateAtTransmission.label.lowercase()}."
             }
             notificationManager.postSecurityAlert(
                 title = title,

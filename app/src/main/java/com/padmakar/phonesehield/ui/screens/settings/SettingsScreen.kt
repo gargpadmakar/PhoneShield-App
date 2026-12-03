@@ -24,6 +24,7 @@ import androidx.compose.material.icons.filled.CameraFront
 import androidx.compose.material.icons.filled.DeleteForever
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.DeleteSweep
+import androidx.compose.material.icons.filled.Face
 import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MenuBook
@@ -32,6 +33,7 @@ import androidx.compose.material.icons.filled.PrivacyTip
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -43,6 +45,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.SegmentedButton
 import androidx.compose.material3.SegmentedButtonDefaults
 import androidx.compose.material3.SingleChoiceSegmentedButtonRow
+import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -61,18 +64,23 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.fragment.app.FragmentActivity
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.BuildConfig
 import com.example.R
+import com.padmakar.phonesehield.core.camera.FaceSignatureMatcher
+import com.padmakar.phonesehield.core.security.BiometricLockHelper
 import com.padmakar.phonesehield.core.security.PermissionStatusChecker
 import com.padmakar.phonesehield.domain.model.CameraMonitoringAvailability
 import com.padmakar.phonesehield.domain.model.ThemeMode
 import com.padmakar.phonesehield.ui.components.BadgeTone
 import com.padmakar.phonesehield.ui.components.ConfirmClearDialog
 import com.padmakar.phonesehield.ui.components.StatusBadge
+import com.padmakar.phonesehield.ui.screens.gallery.CameraXCaptureDialog
 import com.padmakar.phonesehield.ui.theme.LocalSecurityColors
+import kotlin.math.roundToInt
 
 private enum class ClearActionType(val label: String) {
     HISTORY("Delete all logged security events from the local Room database?"),
@@ -105,9 +113,28 @@ fun SettingsScreen(
         onPauseOrDispose { }
     }
 
+    var pendingOwnerEnrollAfterCamPerm by remember { mutableStateOf(false) }
+    var pendingOwnerTestAfterCamPerm by remember { mutableStateOf(false) }
+
     val cameraLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
-    ) { viewModel.refreshPermissions() }
+    ) { granted ->
+        viewModel.refreshPermissions()
+        when {
+            granted && pendingOwnerEnrollAfterCamPerm -> {
+                pendingOwnerEnrollAfterCamPerm = false
+                viewModel.openOwnerFaceEnrollment()
+            }
+            granted && pendingOwnerTestAfterCamPerm -> {
+                pendingOwnerTestAfterCamPerm = false
+                viewModel.openOwnerFaceTest()
+            }
+            else -> {
+                pendingOwnerEnrollAfterCamPerm = false
+                pendingOwnerTestAfterCamPerm = false
+            }
+        }
+    }
 
     val notificationLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission(),
@@ -116,6 +143,32 @@ fun SettingsScreen(
     val deviceAdminLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult(),
     ) { viewModel.refreshPermissions() }
+
+    if (uiState.showOwnerEnrollCamera) {
+        CameraXCaptureDialog(
+            hasFrontCamera = perms.hasFrontCamera,
+            createOutputFile = viewModel::createTempOwnerEnrollFile,
+            onCaptured = viewModel::onOwnerFaceCaptured,
+            onError = viewModel::onOwnerEnrollError,
+            onDismiss = viewModel::closeOwnerFaceEnrollment,
+            badgeLabel = "Owner Face Enrollment (ML Kit)",
+            instructionText = "Center your face in good lighting. PhoneShield aligns facial landmarks with ML Kit, stores a local mathematical descriptor, and deletes the photo immediately.",
+            shutterLabel = "Enroll Owner Face Angle",
+        )
+    }
+
+    if (uiState.showOwnerTestCamera) {
+        CameraXCaptureDialog(
+            hasFrontCamera = perms.hasFrontCamera,
+            createOutputFile = viewModel::createTempOwnerEnrollFile,
+            onCaptured = viewModel::onOwnerFaceTestCaptured,
+            onError = viewModel::onOwnerTestError,
+            onDismiss = viewModel::closeOwnerFaceTest,
+            badgeLabel = "ML Face Accuracy Test",
+            instructionText = "Look at the front camera to check live ML similarity % against your ${prefs.ownerMatchThresholdPercent}% Owner Match threshold. The test frame is deleted immediately.",
+            shutterLabel = "Run ML Match Test",
+        )
+    }
 
     pendingClear?.let { actionType ->
         ConfirmClearDialog(
@@ -236,6 +289,197 @@ fun SettingsScreen(
                     onCheckedChange = viewModel::setUnlockPhotoMonitoringEnabled,
                     testTag = "switch_unlock_photo_monitoring",
                 )
+
+                HorizontalDivider(color = securityColors.cardBorder)
+
+                SettingsSwitchRow(
+                    title = "Ignore Owner Unlocks (Alert Only on Stranger)",
+                    subtitle = "Suppresses alerts and vault photos when your face matches or on clean 0-failed-attempt unlocks.",
+                    checked = prefs.ignoreOwnerUnlocksEnabled,
+                    onCheckedChange = viewModel::setIgnoreOwnerUnlocksEnabled,
+                    testTag = "switch_ignore_owner_unlocks",
+                )
+
+                Surface(
+                    shape = MaterialTheme.shapes.small,
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    border = BorderStroke(1.dp, securityColors.cardBorder),
+                    modifier = Modifier.testTag("owner_face_profile_card"),
+                ) {
+                    val enrolledCount = prefs.ownerFaceTemplates.size
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        FlowRow(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalArrangement = Arrangement.spacedBy(6.dp),
+                        ) {
+                            Row(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Face,
+                                    contentDescription = "Owner Face Profile",
+                                    tint = MaterialTheme.colorScheme.primary,
+                                )
+                                Text(
+                                    text = "Owner Face Profile",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                )
+                            }
+                            StatusBadge(
+                                label = if (enrolledCount > 0) "$enrolledCount/5 Enrolled" else "Not Enrolled",
+                                tone = if (enrolledCount > 0) BadgeTone.SUCCESS else BadgeTone.STANDBY,
+                                showDot = false,
+                                testTag = "owner_face_status_badge",
+                            )
+                        }
+                        Text(
+                            text = if (enrolledCount > 0) {
+                                "On-device ML Kit extracts facial landmarks, HOG texture, and illumination-normalized features locally. Any unlock scoring below ${prefs.ownerMatchThresholdPercent}% similarity triggers a Stranger Unlock alert."
+                            } else {
+                                "Enroll 1–3 front-camera angles so on-device ML Kit verifies your face on unlock and raises alerts only when a stranger unlocks your phone."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+
+                        HorizontalDivider(color = securityColors.cardBorder)
+
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            FlowRow(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalArrangement = Arrangement.Center,
+                            ) {
+                                Text(
+                                    text = "ML Accuracy Threshold: ${prefs.ownerMatchThresholdPercent}%",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.testTag("owner_accuracy_threshold_label"),
+                                )
+                                Text(
+                                    text = when {
+                                        prefs.ownerMatchThresholdPercent <= 58 -> "Relaxed"
+                                        prefs.ownerMatchThresholdPercent <= 70 -> "Balanced"
+                                        prefs.ownerMatchThresholdPercent <= 80 -> "Strict"
+                                        else -> "High Security"
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.primary,
+                                )
+                            }
+
+                            Slider(
+                                value = prefs.ownerMatchThresholdPercent.toFloat(),
+                                onValueChange = { value ->
+                                    viewModel.setOwnerMatchThresholdPercent(value.roundToInt())
+                                },
+                                valueRange = FaceSignatureMatcher.MIN_MATCH_THRESHOLD_PERCENT.toFloat()..
+                                    FaceSignatureMatcher.MAX_MATCH_THRESHOLD_PERCENT.toFloat(),
+                                steps = 7,
+                                modifier = Modifier.testTag("owner_accuracy_threshold_slider"),
+                            )
+
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                listOf(
+                                    55 to "55% Relaxed",
+                                    65 to "65% Balanced",
+                                    75 to "75% Strict",
+                                    85 to "85% High",
+                                ).forEach { (preset, label) ->
+                                    FilterChip(
+                                        selected = prefs.ownerMatchThresholdPercent == preset,
+                                        onClick = { viewModel.setOwnerMatchThresholdPercent(preset) },
+                                        label = { Text(label) },
+                                        modifier = Modifier.testTag("owner_accuracy_preset_$preset"),
+                                    )
+                                }
+                            }
+                        }
+
+                        FlowRow(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Button(
+                                enabled = perms.hasFrontCamera,
+                                onClick = {
+                                    val launchEnrollment = {
+                                        if (!perms.hasCameraPermission) {
+                                            pendingOwnerEnrollAfterCamPerm = true
+                                            cameraLauncher.launch(Manifest.permission.CAMERA)
+                                        } else {
+                                            viewModel.openOwnerFaceEnrollment()
+                                        }
+                                    }
+                                    val activity = context as? FragmentActivity
+                                    if (perms.isBiometricAvailable && activity != null) {
+                                        BiometricLockHelper.authenticate(
+                                            activity = activity,
+                                            title = "Verify Device Owner",
+                                            subtitle = "Confirm your fingerprint or device PIN before enrolling an Owner Face angle",
+                                            onSuccess = launchEnrollment,
+                                            onError = { err -> viewModel.showFeedback(err) },
+                                        )
+                                    } else {
+                                        launchEnrollment()
+                                    }
+                                },
+                                modifier = Modifier.testTag("enroll_owner_face_button"),
+                            ) {
+                                Text(if (enrolledCount > 0) "Add Face Angle" else "Enroll Owner Face")
+                            }
+
+                            if (enrolledCount > 0 && perms.hasFrontCamera) {
+                                OutlinedButton(
+                                    onClick = {
+                                        if (!perms.hasCameraPermission) {
+                                            pendingOwnerTestAfterCamPerm = true
+                                            cameraLauncher.launch(Manifest.permission.CAMERA)
+                                        } else {
+                                            viewModel.openOwnerFaceTest()
+                                        }
+                                    },
+                                    modifier = Modifier.testTag("test_owner_face_button"),
+                                ) {
+                                    Text("Test Match")
+                                }
+                            }
+
+                            if (enrolledCount > 0) {
+                                OutlinedButton(
+                                    onClick = {
+                                        val activity = context as? FragmentActivity
+                                        if (perms.isBiometricAvailable && activity != null) {
+                                            BiometricLockHelper.authenticate(
+                                                activity = activity,
+                                                title = "Verify Device Owner",
+                                                subtitle = "Confirm your identity before clearing the Owner Face profile",
+                                                onSuccess = { viewModel.clearOwnerFaceProfile() },
+                                                onError = { err -> viewModel.showFeedback(err) },
+                                            )
+                                        } else {
+                                            viewModel.clearOwnerFaceProfile()
+                                        }
+                                    },
+                                    modifier = Modifier.testTag("clear_owner_face_button"),
+                                ) {
+                                    Text("Clear Profile")
+                                }
+                            }
+                        }
+                    }
+                }
 
                 Surface(
                     shape = MaterialTheme.shapes.small,

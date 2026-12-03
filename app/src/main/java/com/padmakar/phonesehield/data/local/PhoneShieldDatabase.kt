@@ -31,7 +31,7 @@ import com.padmakar.phonesehield.data.local.entity.SecurityReportEntity
         NetworkDataSampleEntity::class,
         NetworkAnomalyEntity::class,
     ],
-    version = 5,
+    version = 6,
     exportSchema = false,
 )
 @TypeConverters(SecurityTypeConverters::class)
@@ -281,6 +281,32 @@ abstract class PhoneShieldDatabase : RoomDatabase() {
                 db.execSQL(
                     "CREATE INDEX IF NOT EXISTS `index_network_anomalies_isAcknowledged` ON `network_anomalies` (`isAcknowledged`)"
                 )
+            }
+        }
+
+        val MIGRATION_5_6 = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `app_network_baselines` ADD COLUMN `meanBackgroundRxBytes` REAL NOT NULL DEFAULT 0.0")
+                db.execSQL("ALTER TABLE `app_network_baselines` ADD COLUMN `m2BackgroundRxBytes` REAL NOT NULL DEFAULT 0.0")
+                db.execSQL("ALTER TABLE `app_network_baselines` ADD COLUMN `maxBackgroundRxBytes` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `app_network_baselines` ADD COLUMN `meanKilledRxBytes` REAL NOT NULL DEFAULT 0.0")
+                db.execSQL("ALTER TABLE `app_network_baselines` ADD COLUMN `m2KilledRxBytes` REAL NOT NULL DEFAULT 0.0")
+                db.execSQL("ALTER TABLE `app_network_baselines` ADD COLUMN `maxKilledRxBytes` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `app_network_baselines` ADD COLUMN `lastForegroundRxBytes` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `app_network_baselines` ADD COLUMN `lastBackgroundRxBytes` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `app_network_baselines` ADD COLUMN `lastKilledRxBytes` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `app_network_baselines` ADD COLUMN `totalLearnedRxBytes` INTEGER NOT NULL DEFAULT 0")
+
+                db.execSQL("ALTER TABLE `network_data_samples` ADD COLUMN `foregroundRxBytes` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `network_data_samples` ADD COLUMN `backgroundRxBytes` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `network_data_samples` ADD COLUMN `killedStateRxBytes` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `network_data_samples` ADD COLUMN `wifiRxBytes` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `network_data_samples` ADD COLUMN `mobileRxBytes` INTEGER NOT NULL DEFAULT 0")
+
+                db.execSQL("ALTER TABLE `network_anomalies` ADD COLUMN `direction` TEXT NOT NULL DEFAULT 'OUTBOUND'")
+                db.execSQL("ALTER TABLE `network_anomalies` ADD COLUMN `observedRxBytes` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `network_anomalies` ADD COLUMN `baselineMeanRxBytes` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `network_anomalies` ADD COLUMN `baselineMaxRxBytes` INTEGER NOT NULL DEFAULT 0")
             }
         }
     }

@@ -12,6 +12,8 @@ object BiometricLockHelper {
         activity: FragmentActivity,
         onSuccess: () -> Unit,
         onError: (String) -> Unit,
+        title: String = "Unlock PhoneShield",
+        subtitle: String = "Verify your identity to view security logs and intruder vault",
     ) {
         val executor = ContextCompat.getMainExecutor(activity)
         val callback = object : BiometricPrompt.AuthenticationCallback() {
@@ -33,8 +35,8 @@ object BiometricLockHelper {
 
         val prompt = BiometricPrompt(activity, executor, callback)
         val builder = BiometricPrompt.PromptInfo.Builder()
-            .setTitle("Unlock PhoneShield")
-            .setSubtitle("Verify your identity to view security logs and intruder vault")
+            .setTitle(title)
+            .setSubtitle(subtitle)
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             builder.setAllowedAuthenticators(

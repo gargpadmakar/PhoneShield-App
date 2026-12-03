@@ -1,5 +1,7 @@
 package com.padmakar.phonesehield
 
+import com.padmakar.phonesehield.core.camera.OwnerFaceProfileCodec
+import com.padmakar.phonesehield.core.camera.OwnerFaceTemplate
 import com.padmakar.phonesehield.domain.model.AppNetworkBaseline
 import com.padmakar.phonesehield.domain.model.AppUsageRecord
 import com.padmakar.phonesehield.domain.model.CameraMonitoringAvailability
@@ -484,6 +486,34 @@ class FakePreferencesRepository : PreferencesRepository {
 
     override suspend fun setLastNetworkSweepMillis(timestampMillis: Long) {
         prefsFlow.value = prefsFlow.value.copy(lastNetworkSweepMillis = timestampMillis)
+    }
+
+    override suspend fun setIgnoreOwnerUnlocksEnabled(enabled: Boolean) {
+        prefsFlow.value = prefsFlow.value.copy(ignoreOwnerUnlocksEnabled = enabled)
+    }
+
+    override suspend fun setOwnerMatchThresholdPercent(percent: Int) {
+        prefsFlow.value = prefsFlow.value.copy(ownerMatchThresholdPercent = percent.coerceIn(50, 90))
+    }
+
+    override suspend fun addOwnerFaceTemplate(template: OwnerFaceTemplate) {
+        val current = prefsFlow.value.ownerFaceTemplates
+        val updated = (current + template).takeLast(5)
+        prefsFlow.value = prefsFlow.value.copy(
+            ownerFaceTemplatesJson = OwnerFaceProfileCodec.encode(updated),
+            ownerFaceLastEnrolledAtMillis = template.enrolledAtMillis,
+        )
+    }
+
+    override suspend fun clearOwnerFaceTemplates() {
+        prefsFlow.value = prefsFlow.value.copy(
+            ownerFaceTemplatesJson = "",
+            ownerFaceLastEnrolledAtMillis = null,
+        )
+    }
+
+    override suspend fun setLastFailedAuthAtMillis(timestampMillis: Long) {
+        prefsFlow.value = prefsFlow.value.copy(lastFailedAuthAtMillis = timestampMillis)
     }
 
     override suspend fun resetAllPreferences() {
