@@ -61,6 +61,9 @@ class PreferencesRepositoryImpl @Inject constructor(
     override suspend fun addOwnerFaceTemplate(template: OwnerFaceTemplate) =
         dataSource.addOwnerFaceTemplate(template)
 
+    override suspend fun removeOwnerFaceTemplate(templateId: String) =
+        dataSource.removeOwnerFaceTemplate(templateId)
+
     override suspend fun clearOwnerFaceTemplates() =
         dataSource.clearOwnerFaceTemplates()
 
@@ -69,6 +72,12 @@ class PreferencesRepositoryImpl @Inject constructor(
 
     override suspend fun setOwnerMatchThresholdPercent(percent: Int) =
         dataSource.setOwnerMatchThresholdPercent(percent)
+
+    override suspend fun setHasCompletedWalkthrough(completed: Boolean) =
+        dataSource.setHasCompletedWalkthrough(completed)
+
+    override suspend fun setPermissionMonitorState(snapshotJson: String, spoofingAlertSignature: String) =
+        dataSource.setPermissionMonitorState(snapshotJson, spoofingAlertSignature)
 
     override suspend fun resetAllPreferences() = dataSource.resetAllPreferences()
 }

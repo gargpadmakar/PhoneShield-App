@@ -7,6 +7,7 @@ import androidx.work.ExistingPeriodicWorkPolicy
 import androidx.work.PeriodicWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.WorkerParameters
+import com.padmakar.phonesehield.core.edr.PermissionMonitorCoordinator
 import com.padmakar.phonesehield.core.network.NetworkBehaviorMonitorCoordinator
 import dagger.assisted.Assisted
 import dagger.assisted.AssistedInject
@@ -17,10 +18,14 @@ class NetworkBehaviorMonitorWorker @AssistedInject constructor(
     @Assisted appContext: Context,
     @Assisted workerParams: WorkerParameters,
     private val coordinator: NetworkBehaviorMonitorCoordinator,
+    private val permissionMonitorCoordinator: PermissionMonitorCoordinator,
 ) : CoroutineWorker(appContext, workerParams) {
 
     override suspend fun doWork(): Result = runCatching {
         coordinator.runSweep(force = false)
+        runCatching {
+            permissionMonitorCoordinator.evaluateAndLogChanges("PeriodicWorker")
+        }
         Result.success()
     }.getOrElse {
         Result.retry()

@@ -40,6 +40,7 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
@@ -54,7 +55,9 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -74,10 +77,13 @@ import com.padmakar.phonesehield.core.security.PermissionStatusChecker
 import com.padmakar.phonesehield.domain.model.AppUsageSessionLog
 import com.padmakar.phonesehield.domain.model.ReportPeriod
 import com.padmakar.phonesehield.ui.components.BadgeTone
+import com.padmakar.phonesehield.ui.components.DigitalWellbeingDonutChart
 import com.padmakar.phonesehield.ui.components.EmptySecurityState
+import com.padmakar.phonesehield.ui.components.ScreenTimeDonutSegment
 import com.padmakar.phonesehield.ui.components.StatusBadge
 import com.padmakar.phonesehield.ui.components.formatSecurityTimestamp
 import com.padmakar.phonesehield.ui.components.formatUsageDuration
+import com.padmakar.phonesehield.ui.components.formatWellbeingDuration
 import com.padmakar.phonesehield.ui.theme.LocalSecurityColors
 import java.time.Instant
 import java.time.ZoneId
@@ -102,8 +108,13 @@ fun ScreenTimeDetailScreen(
     val securityColors = LocalSecurityColors.current
     val fontScale = LocalDensity.current.fontScale
 
+    var skipInitialResume by remember { mutableStateOf(true) }
     LifecycleResumeEffect(Unit) {
-        viewModel.refresh(uiState.selectedPeriod)
+        if (skipInitialResume) {
+            skipInitialResume = false
+        } else {
+            viewModel.refresh(uiState.selectedPeriod)
+        }
         onPauseOrDispose { }
     }
 
@@ -199,6 +210,15 @@ fun ScreenTimeDetailScreen(
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             item(key = "st_summary_hero") {
+                var selectedDonutSegment by remember(uiState.selectedPeriod, uiState.appBreakdowns) {
+                    mutableStateOf<ScreenTimeDonutSegment?>(null)
+                }
+                val periodTag = if (uiState.selectedPeriod == ReportPeriod.DAILY) {
+                    "TODAY"
+                } else {
+                    uiState.selectedPeriod.label.uppercase()
+                }
+
                 Card(
                     shape = MaterialTheme.shapes.large,
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
@@ -209,7 +229,7 @@ fun ScreenTimeDetailScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(16.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp),
                     ) {
                         FlowRow(
                             modifier = Modifier.fillMaxWidth(),
@@ -232,8 +252,8 @@ fun ScreenTimeDetailScreen(
                                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
                                     Text(
-                                        text = formatUsageDuration(uiState.totalScreenTimeMillis),
-                                        style = MaterialTheme.typography.headlineMedium,
+                                        text = formatWellbeingDuration(uiState.totalScreenTimeMillis),
+                                        style = MaterialTheme.typography.headlineSmall,
                                         fontWeight = FontWeight.Bold,
                                         color = MaterialTheme.colorScheme.onSurface,
                                     )
@@ -246,11 +266,49 @@ fun ScreenTimeDetailScreen(
                             )
                         }
 
-                        Text(
-                            text = "Tap any app below to view its exact open/close session timestamps in the Session Log.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
+                        if (uiState.hasUsageAccess && !uiState.isLoading && uiState.appBreakdowns.isNotEmpty()) {
+                            HorizontalDivider(color = securityColors.cardBorder.copy(alpha = 0.65f))
+                            DigitalWellbeingDonutChart(
+                                periodTag = periodTag,
+                                totalScreenTimeMillis = uiState.totalScreenTimeMillis,
+                                apps = uiState.appBreakdowns.map { it.record },
+                                unlockCount = uiState.unlockCount,
+                                secondaryStatValue = uiState.appBreakdowns.size.toString(),
+                                secondaryStatLabel = "Active Apps",
+                                selectedPackageName = selectedDonutSegment?.packageName,
+                                onSegmentClick = { segment ->
+                                    selectedDonutSegment = segment
+                                },
+                            )
+                            val inspectedPkg = selectedDonutSegment?.packageName
+                            val inspectedLabel = selectedDonutSegment?.label
+                            if (inspectedPkg != null && inspectedLabel != null) {
+                                OutlinedButton(
+                                    onClick = {
+                                        viewModel.inspectAppSessions(
+                                            packageName = inspectedPkg,
+                                            appName = inspectedLabel,
+                                        )
+                                    },
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("st_donut_inspect_sessions_button"),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.History,
+                                        contentDescription = null,
+                                        modifier = Modifier.padding(end = 6.dp),
+                                    )
+                                    Text("View $inspectedLabel Session Log")
+                                }
+                            }
+                        } else {
+                            Text(
+                                text = "Tap any app below to view its exact open/close session timestamps in the Session Log.",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
 
                         FlowRow(
                             horizontalArrangement = Arrangement.spacedBy(8.dp),

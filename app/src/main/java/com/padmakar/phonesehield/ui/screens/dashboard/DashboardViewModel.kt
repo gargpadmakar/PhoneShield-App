@@ -3,11 +3,13 @@ package com.padmakar.phonesehield.ui.screens.dashboard
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.padmakar.phonesehield.core.edr.EndpointEdrScanner
+import com.padmakar.phonesehield.core.edr.PermissionMonitorCoordinator
 import com.padmakar.phonesehield.core.security.AntiTheftAlarmManager
 import com.padmakar.phonesehield.core.security.PermissionStatusChecker
 import com.padmakar.phonesehield.core.usage.UsageStatsReader
 import com.padmakar.phonesehield.domain.model.DeviceIntegritySnapshot
 import com.padmakar.phonesehield.domain.model.NetworkPostureSnapshot
+import com.padmakar.phonesehield.domain.model.PermissionAuditSummary
 import com.padmakar.phonesehield.domain.model.PermissionReadinessSnapshot
 import com.padmakar.phonesehield.domain.repository.PreferencesRepository
 import com.padmakar.phonesehield.domain.repository.SecurityRepository
@@ -41,6 +43,8 @@ sealed interface DashboardUiState {
         val alarmReason: String? = null,
         val edrIntegrity: DeviceIntegritySnapshot = DeviceIntegritySnapshot(),
         val edrNetwork: NetworkPostureSnapshot = NetworkPostureSnapshot(),
+        val permissionAuditSummary: PermissionAuditSummary = PermissionAuditSummary(),
+        val osTodayUnlockCount: Int = 0,
         val monitoringErrorMessage: String? = null,
     ) : DashboardUiState
 }
@@ -55,6 +59,7 @@ class DashboardViewModel @Inject constructor(
     private val monitoringController: MonitoringController,
     private val antiTheftAlarmManager: AntiTheftAlarmManager,
     private val endpointEdrScanner: EndpointEdrScanner,
+    private val permissionMonitorCoordinator: PermissionMonitorCoordinator,
 ) : ViewModel() {
 
     private val permissionsFlow = MutableStateFlow(permissionChecker.getSnapshot())
@@ -62,6 +67,8 @@ class DashboardViewModel @Inject constructor(
     private val edrTelemetryFlow = MutableStateFlow(
         endpointEdrScanner.inspectDeviceIntegrity() to endpointEdrScanner.inspectNetworkPosture(),
     )
+    private val permissionAuditSummaryFlow = MutableStateFlow(PermissionAuditSummary())
+    private val osTodayUnlockCountFlow = MutableStateFlow(0)
 
     private val tickerFlow = flow {
         while (true) {
@@ -99,7 +106,9 @@ class DashboardViewModel @Inject constructor(
         ),
         liveStatusFlow,
         edrTelemetryFlow,
-    ) { overview, live, edrTelemetry ->
+        permissionAuditSummaryFlow,
+        osTodayUnlockCountFlow,
+    ) { overview, live, edrTelemetry, permAuditSummary, osTodayUnlocks ->
         val config = overview.monitoringConfig
         val activeRunning = live.serviceRunning && config.isMonitoringEnabled
         val liveSessionMillis = if (activeRunning && config.monitoringStartedAtMillis != null) {
@@ -116,6 +125,8 @@ class DashboardViewModel @Inject constructor(
             alarmReason = live.alarmReason,
             edrIntegrity = edrTelemetry.first,
             edrNetwork = edrTelemetry.second,
+            permissionAuditSummary = permAuditSummary,
+            osTodayUnlockCount = osTodayUnlocks,
             monitoringErrorMessage = live.errorMsg,
         )
     }.stateIn(
@@ -135,12 +146,14 @@ class DashboardViewModel @Inject constructor(
         val snapshot: PermissionReadinessSnapshot = permissionChecker.getSnapshot()
         permissionsFlow.value = snapshot
         viewModelScope.launch {
+            val prefs = preferencesRepository.observePreferences().first()
             val freshEdr = withContext(Dispatchers.IO) {
                 endpointEdrScanner.inspectDeviceIntegrity() to endpointEdrScanner.inspectNetworkPosture()
             }
             edrTelemetryFlow.value = freshEdr
+            val permReport = permissionMonitorCoordinator.evaluateAndLogChanges("DashboardRefresh")
+            permissionAuditSummaryFlow.value = permReport.summary
             if (monitoringController.isServiceRunning.value) {
-                val prefs = preferencesRepository.observePreferences().first()
                 val shouldArmCameraFgs = prefs.unlockPhotoMonitoringEnabled &&
                     prefs.intruderCaptureConsent &&
                     snapshot.hasCameraPermission &&
@@ -150,12 +163,25 @@ class DashboardViewModel @Inject constructor(
                 }
             }
             if (snapshot.hasUsageAccess) {
-                val records = withContext(Dispatchers.IO) {
-                    usageStatsReader.readUsageRecords(daysBack = 1)
+                val todayEpochDay = LocalDate.now().toEpochDay()
+                val detailed = withContext(Dispatchers.IO) {
+                    usageStatsReader.readDetailedUsageSnapshot(daysBack = 1)
                 }
+                val todayRecords = detailed.recordsByDay.values
+                    .flatten()
+                    .groupBy { it.packageName }
+                    .map { (_, list) ->
+                        val latest = list.maxByOrNull { it.lastTimeUsedMillis } ?: list.first()
+                        latest.copy(
+                            usageDurationMillis = list.sumOf { it.usageDurationMillis },
+                            bucketDateEpochDay = todayEpochDay,
+                        )
+                    }
+                    .sortedByDescending { it.usageDurationMillis }
+                osTodayUnlockCountFlow.value = detailed.osUnlockCount
                 securityRepository.syncAppUsageRecords(
-                    records = records,
-                    bucketDateEpochDay = LocalDate.now().toEpochDay(),
+                    records = todayRecords,
+                    bucketDateEpochDay = todayEpochDay,
                 )
             }
         }

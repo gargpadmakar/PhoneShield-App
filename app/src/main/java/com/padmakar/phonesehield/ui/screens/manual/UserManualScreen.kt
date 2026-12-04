@@ -1,6 +1,10 @@
 package com.padmakar.phonesehield.ui.screens.manual
 
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -22,7 +26,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccessTime
-import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.Assessment
 import androidx.compose.material.icons.filled.BatteryChargingFull
 import androidx.compose.material.icons.filled.CameraFront
@@ -32,14 +35,20 @@ import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MenuBook
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.PrivacyTip
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.filled.UnfoldLess
+import androidx.compose.material.icons.filled.UnfoldMore
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -48,6 +57,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -57,6 +67,9 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -98,16 +111,25 @@ private data class ManualSectionItem(
 fun UserManualScreen(
     onOpenSettings: () -> Unit = {},
     onOpenEdr: () -> Unit = {},
+    onReplayWalkthrough: () -> Unit = {},
     modifier: Modifier = Modifier,
 ) {
     val securityColors = LocalSecurityColors.current
     var searchQuery by remember { mutableStateOf("") }
     var selectedTopic by remember { mutableStateOf(ManualTopic.ALL) }
     var expandedIds by remember {
-        mutableStateOf(setOf("quick_start", "screen_time", "edr_console"))
+        mutableStateOf(setOf("quick_start", "unlock_capture"))
     }
 
     val sections = remember { buildManualSections() }
+    val topicCounts = remember(sections) {
+        buildMap {
+            put(ManualTopic.ALL, sections.size)
+            ManualTopic.entries.filter { it != ManualTopic.ALL }.forEach { topic ->
+                put(topic, sections.count { it.topic == topic })
+            }
+        }
+    }
     val filteredSections = remember(sections, searchQuery, selectedTopic) {
         val query = searchQuery.trim()
         sections.filter { item ->
@@ -115,11 +137,15 @@ fun UserManualScreen(
             val queryMatches = query.isEmpty() ||
                 item.title.contains(query, ignoreCase = true) ||
                 item.summary.contains(query, ignoreCase = true) ||
+                item.topic.label.contains(query, ignoreCase = true) ||
                 item.steps.any { it.contains(query, ignoreCase = true) } ||
                 (item.note?.contains(query, ignoreCase = true) == true)
             topicMatches && queryMatches
         }
     }
+
+    val filteredIds = remember(filteredSections) { filteredSections.map { it.id }.toSet() }
+    val allExpanded = filteredIds.isNotEmpty() && filteredIds.all { expandedIds.contains(it) }
 
     BoxWithConstraints(modifier = modifier.fillMaxSize()) {
         val horizontalPad = if (maxWidth >= 600.dp) 24.dp else 16.dp
@@ -134,12 +160,13 @@ fun UserManualScreen(
                 top = 12.dp,
                 bottom = 28.dp,
             ),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             item(key = "manual_hero") {
                 ManualHeroCard(
                     onOpenSettings = onOpenSettings,
                     onOpenEdr = onOpenEdr,
+                    onReplayWalkthrough = onReplayWalkthrough,
                 )
             }
 
@@ -151,7 +178,7 @@ fun UserManualScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .testTag("manual_search_input"),
-                        placeholder = { Text("Search setup steps, EDR checks, permissions, or FAQ…") },
+                        placeholder = { Text("Search face lock, burst mode, Screen Time, EDR, or FAQ…") },
                         leadingIcon = {
                             Icon(imageVector = Icons.Filled.Search, contentDescription = "Search manual")
                         },
@@ -176,12 +203,52 @@ fun UserManualScreen(
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         items(ManualTopic.entries) { topic ->
+                            val count = topicCounts[topic] ?: 0
                             FilterChip(
                                 selected = selectedTopic == topic,
                                 onClick = { selectedTopic = topic },
-                                label = { Text(topic.label) },
+                                label = { Text("${topic.label} ($count)") },
+                                colors = FilterChipDefaults.filterChipColors(
+                                    selectedContainerColor = MaterialTheme.colorScheme.primaryContainer,
+                                    selectedLabelColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                                ),
                                 modifier = Modifier.testTag("manual_topic_${topic.name}"),
                             )
+                        }
+                    }
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 2.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = "${filteredSections.size} of ${sections.size} guide sections",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        if (filteredSections.isNotEmpty() && searchQuery.isBlank()) {
+                            TextButton(
+                                onClick = {
+                                    expandedIds = if (allExpanded) {
+                                        expandedIds - filteredIds
+                                    } else {
+                                        expandedIds + filteredIds
+                                    }
+                                },
+                                modifier = Modifier.testTag("manual_expand_collapse_all"),
+                            ) {
+                                Icon(
+                                    imageVector = if (allExpanded) Icons.Filled.UnfoldLess else Icons.Filled.UnfoldMore,
+                                    contentDescription = null,
+                                    modifier = Modifier
+                                        .size(18.dp)
+                                        .padding(end = 4.dp),
+                                )
+                                Text(if (allExpanded) "Collapse All" else "Expand All")
+                            }
                         }
                     }
                 }
@@ -197,17 +264,26 @@ fun UserManualScreen(
                     ) {
                         Column(
                             modifier = Modifier.padding(18.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp),
                         ) {
                             Text(
                                 text = "No matching guide sections",
                                 style = MaterialTheme.typography.titleMedium,
+                                fontWeight = FontWeight.SemiBold,
                             )
                             Text(
                                 text = "Try clearing the search box or choosing All Topics to view every PhoneShield & EDR walkthrough.",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
+                            OutlinedButton(
+                                onClick = {
+                                    searchQuery = ""
+                                    selectedTopic = ManualTopic.ALL
+                                },
+                            ) {
+                                Text("Reset Filters")
+                            }
                         }
                     }
                 }
@@ -242,45 +318,70 @@ fun UserManualScreen(
 private fun ManualHeroCard(
     onOpenSettings: () -> Unit,
     onOpenEdr: () -> Unit,
+    onReplayWalkthrough: () -> Unit,
 ) {
     val securityColors = LocalSecurityColors.current
+    val primaryColor = MaterialTheme.colorScheme.primary
+    val tertiaryColor = MaterialTheme.colorScheme.tertiary
+
     Card(
         shape = MaterialTheme.shapes.large,
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
-        border = BorderStroke(1.dp, securityColors.cardBorder),
+        border = BorderStroke(1.dp, primaryColor.copy(alpha = 0.25f)),
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .drawBehind {
+                    drawRect(
+                        brush = Brush.linearGradient(
+                            colors = listOf(
+                                primaryColor.copy(alpha = 0.14f),
+                                tertiaryColor.copy(alpha = 0.08f),
+                                primaryColor.copy(alpha = 0f),
+                            ),
+                            start = Offset.Zero,
+                            end = Offset(size.width, size.height),
+                        ),
+                    )
+                }
                 .padding(18.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp),
         ) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(44.dp)
-                        .clip(RoundedCornerShape(12.dp))
-                        .background(MaterialTheme.colorScheme.primaryContainer),
-                    contentAlignment = Alignment.Center,
+                Surface(
+                    shape = RoundedCornerShape(14.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer,
+                    border = BorderStroke(1.dp, primaryColor.copy(alpha = 0.25f)),
                 ) {
-                    Icon(
-                        imageVector = Icons.Filled.MenuBook,
-                        contentDescription = "PhoneShield User Manual",
-                        tint = MaterialTheme.colorScheme.primary,
-                    )
+                    Box(
+                        modifier = Modifier.size(48.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.MenuBook,
+                            contentDescription = "PhoneShield User Manual",
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(24.dp),
+                        )
+                    }
                 }
-                Column(modifier = Modifier.weight(1f)) {
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(3.dp),
+                ) {
                     Text(
-                        text = "PhoneShield & EDR User Guide",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.SemiBold,
+                        text = "PhoneShield Security Handbook",
+                        style = MaterialTheme.typography.titleLarge,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface,
                     )
                     Text(
-                        text = "Step-by-step setup, daily workflows, Screen Time, EDR threat response, and Android OS notes.",
+                        text = "Complete setup guide for Owner Face Lock, Endpoint EDR, Data Guard, Permission Audit, and Screen Time.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -288,26 +389,52 @@ private fun ManualHeroCard(
             }
 
             FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                StatusBadge(label = "100% On-Device", tone = BadgeTone.SUCCESS, showDot = false)
+                StatusBadge(label = "5-Angle Face ML", tone = BadgeTone.INFO, showDot = false)
+                StatusBadge(label = "3-Frame Burst", tone = BadgeTone.INFO, showDot = false)
+                StatusBadge(label = "Play-Compliant", tone = BadgeTone.STANDBY, showDot = false)
+            }
+
+            HorizontalDivider(color = securityColors.cardBorder.copy(alpha = 0.6f))
+
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 Button(
                     onClick = onOpenSettings,
                     modifier = Modifier.testTag("manual_jump_settings_button"),
                 ) {
-                    Text("Open Settings & Permissions")
+                    Text("Settings & Face Lock")
                 }
                 OutlinedButton(
                     onClick = onOpenEdr,
                     modifier = Modifier.testTag("manual_jump_edr_button"),
                 ) {
-                    Text("Open EDR Console")
+                    Text("EDR Console")
+                }
+                FilledTonalButton(
+                    onClick = onReplayWalkthrough,
+                    modifier = Modifier.testTag("manual_replay_walkthrough_button"),
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.PlayArrow,
+                        contentDescription = null,
+                        modifier = Modifier
+                            .size(18.dp)
+                            .padding(end = 4.dp),
+                    )
+                    Text("Replay Walkthrough")
                 }
             }
         }
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ManualAccordionCard(
     item: ManualSectionItem,
@@ -316,10 +443,22 @@ private fun ManualAccordionCard(
     onAction: (ManualActionType) -> Unit,
 ) {
     val securityColors = LocalSecurityColors.current
+    val borderColor = if (expanded) {
+        MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+    } else {
+        securityColors.cardBorder
+    }
+
     Card(
         shape = MaterialTheme.shapes.large,
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
-        border = BorderStroke(1.dp, securityColors.cardBorder),
+        colors = CardDefaults.cardColors(
+            containerColor = if (expanded) {
+                MaterialTheme.colorScheme.surfaceContainerHigh
+            } else {
+                MaterialTheme.colorScheme.surfaceContainer
+            },
+        ),
+        border = BorderStroke(1.dp, borderColor),
         modifier = Modifier
             .fillMaxWidth()
             .testTag("manual_card_${item.id}"),
@@ -331,44 +470,60 @@ private fun ManualAccordionCard(
                     .clickable(onClick = onToggle)
                     .minimumInteractiveComponentSize()
                     .padding(horizontal = 16.dp, vertical = 14.dp),
-                verticalAlignment = Alignment.CenterVertically,
+                verticalAlignment = Alignment.Top,
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                Box(
-                    modifier = Modifier
-                        .size(38.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f)),
-                    contentAlignment = Alignment.Center,
+                Surface(
+                    shape = RoundedCornerShape(12.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.18f)),
                 ) {
-                    Icon(
-                        imageVector = item.icon,
-                        contentDescription = item.title,
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(20.dp),
-                    )
+                    Box(
+                        modifier = Modifier.size(42.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = item.icon,
+                            contentDescription = item.title,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(21.dp),
+                        )
+                    }
                 }
 
                 Column(
                     modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
                     ) {
-                        Text(
-                            text = item.title,
-                            style = MaterialTheme.typography.titleSmall,
-                            fontWeight = FontWeight.SemiBold,
-                            modifier = Modifier.weight(1f, fill = false),
-                        )
                         StatusBadge(
                             label = item.badge,
                             tone = item.badgeTone,
                             showDot = false,
                         )
+                        Surface(
+                            shape = RoundedCornerShape(999.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                        ) {
+                            Text(
+                                text = item.topic.label,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
+                            )
+                        }
                     }
+
+                    Text(
+                        text = item.title,
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+
                     Text(
                         text = item.summary,
                         style = MaterialTheme.typography.bodySmall,
@@ -376,14 +531,24 @@ private fun ManualAccordionCard(
                     )
                 }
 
-                Icon(
-                    imageVector = if (expanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
-                    contentDescription = if (expanded) "Collapse section" else "Expand section",
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+                Surface(
+                    shape = RoundedCornerShape(10.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.7f),
+                ) {
+                    Icon(
+                        imageVector = if (expanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
+                        contentDescription = if (expanded) "Collapse section" else "Expand section",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(4.dp),
+                    )
+                }
             }
 
-            AnimatedVisibility(visible = expanded) {
+            AnimatedVisibility(
+                visible = expanded,
+                enter = expandVertically() + fadeIn(),
+                exit = shrinkVertically() + fadeOut(),
+            ) {
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
@@ -402,11 +567,13 @@ private fun ManualAccordionCard(
                                 shape = RoundedCornerShape(8.dp),
                                 color = MaterialTheme.colorScheme.primaryContainer,
                             ) {
+                                val stepNum = (index + 1).toString().padStart(2, '0')
                                 Text(
-                                    text = "${index + 1}",
+                                    text = stepNum,
                                     style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Bold,
                                     color = MaterialTheme.colorScheme.primary,
-                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                                    modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp),
                                 )
                             }
                             Text(
@@ -423,20 +590,22 @@ private fun ManualAccordionCard(
                     item.note?.let { noteText ->
                         Surface(
                             shape = MaterialTheme.shapes.medium,
-                            color = securityColors.standbyAmberContainer.copy(alpha = 0.55f),
-                            border = BorderStroke(1.dp, securityColors.standbyAmber.copy(alpha = 0.3f)),
+                            color = securityColors.standbyAmberContainer.copy(alpha = 0.5f),
+                            border = BorderStroke(1.dp, securityColors.standbyAmber.copy(alpha = 0.35f)),
                             modifier = Modifier.fillMaxWidth(),
                         ) {
                             Row(
                                 modifier = Modifier.padding(12.dp),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
                                 verticalAlignment = Alignment.Top,
                             ) {
                                 Icon(
                                     imageVector = Icons.Filled.Warning,
                                     contentDescription = "Note",
                                     tint = securityColors.standbyAmber,
-                                    modifier = Modifier.size(18.dp),
+                                    modifier = Modifier
+                                        .size(18.dp)
+                                        .padding(top = 1.dp),
                                 )
                                 Text(
                                     text = noteText,
@@ -449,11 +618,16 @@ private fun ManualAccordionCard(
                     }
 
                     if (item.actionLabel != null && item.actionType != null) {
-                        OutlinedButton(
-                            onClick = { onAction(item.actionType) },
-                            modifier = Modifier.testTag("manual_action_${item.id}"),
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.End,
                         ) {
-                            Text(item.actionLabel)
+                            FilledTonalButton(
+                                onClick = { onAction(item.actionType) },
+                                modifier = Modifier.testTag("manual_action_${item.id}"),
+                            ) {
+                                Text(item.actionLabel)
+                            }
                         }
                     }
                 }
@@ -467,14 +641,15 @@ private fun buildManualSections(): List<ManualSectionItem> = listOf(
         id = "quick_start",
         topic = ManualTopic.QUICK_START,
         title = "1. First-Time Setup Checklist",
-        badge = "5 Steps",
+        badge = "6 Steps",
         badgeTone = BadgeTone.INFO,
         summary = "Activate core telemetry, Screen Time, failed-unlock monitoring, and biometric lock in under two minutes.",
         icon = Icons.Filled.CheckCircle,
         steps = listOf(
+            "After the CRED-style torch splash, swipe through the animated 5-slide PhoneShield Walkthrough (you can replay it anytime from User Manual or Settings).",
             "On Home, tap Start Monitoring to launch the persistent PhoneShield Foreground Service.",
-            "Open Settings → Grant Camera Permission and enable Unlock Photo Monitoring + Explicit Consent if you want front-camera unlock captures.",
-            "Open Settings → Usage Access → toggle PhoneShield ON so Today's Screen Time and 7-day app usage charts populate.",
+            "Open Settings → Grant Camera Permission and enable Unlock Photo Monitoring + Explicit Consent if you want front-camera unlock verification.",
+            "Open Settings → Usage Access → toggle PhoneShield ON so Today's Screen Time donut and 7-day app usage charts populate.",
             "Open Settings → Device Admin → Activate PhoneShield Admin so Android can report failed lockscreen attempts where supported.",
             "Optional: Enable Biometric / Device Lock in Settings so nobody can open your Activity Ledger or Intruder Vault without your fingerprint or PIN.",
         ),
@@ -484,18 +659,18 @@ private fun buildManualSections(): List<ManualSectionItem> = listOf(
     ManualSectionItem(
         id = "screen_time",
         topic = ManualTopic.SCREEN_TIME,
-        title = "2. Overall Phone Screen Time & App Breakdown",
+        title = "2. Interactive Screen Time Donut & App Breakdown",
         badge = "Live Stats",
         badgeTone = BadgeTone.SUCCESS,
-        summary = "Track overall phone screen time across all apps, tap into the per-app breakdown window, and inspect 7-day or 30-day trends.",
+        summary = "Digital Wellbeing-style animated donut chart with perimeter labels, tap-to-inspect slices, Unlocks & Active Apps, and clean own-app filtering.",
         icon = Icons.Filled.AccessTime,
         steps = listOf(
-            "Home shows Overall Phone Screen Time across all apps used today, active app count, unlock count, and a color-coded proportional share bar.",
-            "Tap Today's Screen Time on Home to open the dedicated Screen Time App Breakdown window showing exact per-app durations and percentage shares.",
-            "Reports → Screen Time & App Usage shows total screen time for Daily (1d), Weekly (7d), or Monthly (30d), daily average, top app, a 7-day bar chart, and a paginated leaderboard.",
-            "Tap Refresh Usage inside Reports or pull-refresh on Home anytime to sync fresh OS foreground sessions from Android UsageStatsManager.",
+            "Home renders an animated Digital Wellbeing-style Screen Time Donut displaying Today's total duration in the center, non-clipping perimeter app labels (with Other grouping), Unlocks today, and Active Apps.",
+            "Tap any colored arc slice on the donut to highlight and inspect that app's exact duration and share percentage in the center readout.",
+            "Tap Screen Time Details (or open Screen Time from Reports) to enter the full Screen Time Log window with complete per-app durations and percentage shares.",
+            "PhoneShield automatically excludes itself from Screen Time totals and Active App counts so background security checks do not inflate your personal screen usage.",
         ),
-        note = "Android only exposes app usage metrics after you grant Usage Access in System Settings. PhoneShield computes per-day buckets locally across all apps on the device and never uploads activity.",
+        note = "Android only exposes app usage metrics after you grant Usage Access in System Settings. PhoneShield computes per-day buckets locally across installed apps and never uploads activity.",
     ),
     ManualSectionItem(
         id = "edr_console",
@@ -534,20 +709,38 @@ private fun buildManualSections(): List<ManualSectionItem> = listOf(
         actionType = ManualActionType.OPEN_EDR,
     ),
     ManualSectionItem(
+        id = "permission_audit",
+        topic = ManualTopic.EDR,
+        title = "3C. Sensitive Permission Audit, Spoof Guard & Alert Log",
+        badge = "Privacy + GPS Guard",
+        badgeTone = BadgeTone.STANDBY,
+        summary = "Checks Contacts, Camera, Location, Audio, Video/Media & SMS permissions, detects mock-GPS location spoofing apps, and logs when apps take new permissions.",
+        icon = Icons.Filled.PrivacyTip,
+        steps = listOf(
+            "Open Sensitive Permission & Spoof Audit from Home (Quick Tools card) or Endpoint EDR Console.",
+            "Location Spoofing Guard checks Developer Options, OP_MOCK_LOCATION, ACCESS_MOCK_LOCATION, and known GPS spoofer apps—with quick shortcuts to App Settings and Developer Options.",
+            "Each granted sensitive permission is classified as Needed, Optional, or Not Needed against the app's functional category, with 1-tap Revoke / Manage or Mark Expected actions.",
+            "Switch to Alert Log to inspect a timestamped timeline showing which app gained or revoked a sensitive permission (or triggered a GPS spoofing alert) and when, backed by real-time alerts.",
+        ),
+        note = "Inspects launcher-visible apps cleanly without QUERY_ALL_PACKAGES, keeping the audit 100% Google Play compliant.",
+        actionLabel = "Open EDR & Audit",
+        actionType = ManualActionType.OPEN_EDR,
+    ),
+    ManualSectionItem(
         id = "unlock_capture",
         topic = ManualTopic.ANTI_THEFT,
-        title = "4. ML Owner Verification, Accuracy & Vault",
-        badge = "ML Kit Smart Filter",
+        title = "4. Guided 5-Angle Face ML, Burst Check & Vault",
+        badge = "CLAHE + Burst ML",
         badgeTone = BadgeTone.INFO,
-        summary = "Use on-device ML Kit facial landmarks + HOG accuracy matching so your unlocks stay silent and only strangers trigger alerts.",
+        summary = "Eye-aligned CLAHE + HOG face verification with 5-angle guided enrollment and 3-frame unlock bursts so real owners stay silent across lighting and angles.",
         icon = Icons.Filled.CameraFront,
         steps = listOf(
-            "Enable Ignore Owner Unlocks in Settings (ON by default) so clean unlocks with 0 failed attempts stay silent.",
-            "Enroll 1–3 Owner Face angles in Settings or Intruders. On-device ML Kit extracts facial landmarks, HOG texture, and illumination-normalized features, then deletes the photo immediately.",
-            "Adjust ML Accuracy Threshold (50%–90%, default 65%) using the slider or presets, and tap Test Match in Settings to verify your live match percentage.",
-            "If an unlock scores below your chosen ML accuracy % (or follows a failed PIN), PhoneShield saves the photo to Intruder Vault and fires a HIGH Stranger alert. Tap 'This Was Me' on any false alarm to add that angle to your profile.",
+            "Enable Ignore Owner Unlocks in Settings (ON by default) so verified owner unlocks stay silent with zero false alarms.",
+            "Tap Enroll Owner Face (Settings or Intruders) to complete up to 5 guided angles: Straight Front, Slight Left, Slight Right, Different Lighting, and Expression. Quality gates enforce 1 clear face (>=25% width), ±18° head tilt/yaw, and both eyes open.",
+            "Each unlock runs a 3-frame front-camera burst (spaced ~250ms apart), aligns eye centers, applies CLAHE illumination normalization, and tests both normal & mirrored templates—taking the highest score across all frames and angles.",
+            "Only if a clear face scores strictly below your Match Threshold % (65% default) across the entire burst does PhoneShield save the clearest intruder photo and raise a HIGH Stranger alert. Tap 'This Was Me' on any false alarm to learn that angle.",
         ),
-        note = "Android 14+ blocks background camera access unless a Camera Foreground Service was armed while the app was open or unlocked. When the OS denies the camera or another app holds it, PhoneShield transparently logs PHOTO_UNAVAILABLE with the exact reason instead of faking data.",
+        note = "If the front camera is covered, pitch dark, or blocked by another app/OS, no face is detected across the burst and PhoneShield safely logs PHOTO_UNAVAILABLE or SKIPPED instead of creating false stranger alerts.",
     ),
     ManualSectionItem(
         id = "anti_theft_alarm",
@@ -567,15 +760,15 @@ private fun buildManualSections(): List<ManualSectionItem> = listOf(
     ManualSectionItem(
         id = "reports_csv",
         topic = ManualTopic.REPORTS_PRIVACY,
-        title = "6. Activity Ledger, CSV Export & Audit Snapshots",
+        title = "6. Activity Ledger, Own-App Badges & CSV Export",
         badge = "Audit Ready",
         badgeTone = BadgeTone.SUCCESS,
-        summary = "Search activity logs, export forensic CSV files, and archive manual or daily automatic audit snapshots.",
+        summary = "Search activity logs, recognize PhoneShield's own service lifecycle entries via Own App badges, export CSVs, and archive audit snapshots.",
         icon = Icons.Filled.Assessment,
         steps = listOf(
-            "In Activity, filter by All, Screen ON/OFF, Unlock, Failed Auth, or Intruder Capture, and tap Export CSV to share via email, Drive, or Files.",
-            "In Reports, switch between Daily (1d), Weekly (7d), and Monthly (30d) windows to inspect Screen Time and Unlock/Failed Auth trends.",
-            "Tap Save Audit Snapshot to archive a point-in-time summary in Room; PhoneShield also automatically creates one Daily Auto Audit snapshot per active day.",
+            "In Activity, internal PhoneShield monitoring start/stop/permission events carry a clear Own App badge so they are never confused with external device activity.",
+            "Filter by All, Screen ON/OFF, Unlock, Failed Auth, or Intruder Capture, and tap Export CSV to share filtered records via email, Drive, or Files.",
+            "In Reports, switch between Daily (1d), Weekly (7d), and Monthly (30d) windows or tap Save Audit Snapshot to archive a point-in-time Room summary.",
         ),
     ),
     ManualSectionItem(

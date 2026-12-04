@@ -498,10 +498,24 @@ class FakePreferencesRepository : PreferencesRepository {
 
     override suspend fun addOwnerFaceTemplate(template: OwnerFaceTemplate) {
         val current = prefsFlow.value.ownerFaceTemplates
-        val updated = (current + template).takeLast(5)
+        val stepKey = template.qualityMetadata?.angleStepKey.orEmpty()
+        val deduped = if (stepKey.isNotBlank()) {
+            current.filterNot { it.qualityMetadata?.angleStepKey == stepKey }
+        } else {
+            current
+        }
+        val updated = (deduped + template).takeLast(5)
         prefsFlow.value = prefsFlow.value.copy(
             ownerFaceTemplatesJson = OwnerFaceProfileCodec.encode(updated),
             ownerFaceLastEnrolledAtMillis = template.enrolledAtMillis,
+        )
+    }
+
+    override suspend fun removeOwnerFaceTemplate(templateId: String) {
+        val updated = prefsFlow.value.ownerFaceTemplates.filterNot { it.id == templateId }
+        prefsFlow.value = prefsFlow.value.copy(
+            ownerFaceTemplatesJson = OwnerFaceProfileCodec.encode(updated),
+            ownerFaceLastEnrolledAtMillis = updated.maxOfOrNull { it.enrolledAtMillis },
         )
     }
 
@@ -514,6 +528,20 @@ class FakePreferencesRepository : PreferencesRepository {
 
     override suspend fun setLastFailedAuthAtMillis(timestampMillis: Long) {
         prefsFlow.value = prefsFlow.value.copy(lastFailedAuthAtMillis = timestampMillis)
+    }
+
+    override suspend fun setHasCompletedWalkthrough(completed: Boolean) {
+        prefsFlow.value = prefsFlow.value.copy(hasCompletedWalkthrough = completed)
+    }
+
+    override suspend fun setPermissionMonitorState(
+        snapshotJson: String,
+        spoofingAlertSignature: String,
+    ) {
+        prefsFlow.value = prefsFlow.value.copy(
+            permissionGrantSnapshotJson = snapshotJson,
+            lastSpoofingAlertSignature = spoofingAlertSignature,
+        )
     }
 
     override suspend fun resetAllPreferences() {

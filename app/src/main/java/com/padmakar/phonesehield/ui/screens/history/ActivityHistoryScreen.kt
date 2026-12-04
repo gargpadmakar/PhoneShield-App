@@ -137,7 +137,8 @@ fun ActivityHistoryScreen(
                         val isSuspiciousChip = eventType == EventType.FAILED_AUTH ||
                             eventType == EventType.INTRUDER_CAPTURE ||
                             eventType == EventType.CHARGER_DISCONNECTED ||
-                            eventType == EventType.EDR_DETECTION
+                            eventType == EventType.EDR_DETECTION ||
+                            eventType == EventType.PERMISSION_ALERT
                         FilterChip(
                             selected = uiState.selectedEventType == eventType,
                             onClick = {
@@ -487,6 +488,13 @@ private fun EventDetailDialog(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
+                    if (event.isOwnAppServiceLog) {
+                        StatusBadge(
+                            label = "Own App Service",
+                            tone = BadgeTone.INFO,
+                            showDot = false,
+                        )
+                    }
                     StatusBadge(
                         label = "${event.eventType.displayName} • ${event.detectionMethod.displayName}",
                         tone = if (event.isSuspicious) BadgeTone.DANGER else detectionTone,

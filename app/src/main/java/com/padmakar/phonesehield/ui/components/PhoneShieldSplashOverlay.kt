@@ -33,6 +33,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -75,7 +76,9 @@ import kotlinx.coroutines.launch
 fun PhoneShieldSplashOverlay(
     onFinished: () -> Unit,
     modifier: Modifier = Modifier,
+    isReadyToDismiss: Boolean = true,
 ) {
+    val currentIsReady by rememberUpdatedState(isReadyToDismiss)
     // 0f -> 1f sweep progress of the overhead torch spotlight across the canvas
     val torchBeamSweep = remember { Animatable(-0.15f) }
     val torchPower = remember { Animatable(0f) }
@@ -146,9 +149,12 @@ fun PhoneShieldSplashOverlay(
             }
         }
 
-        // Phase 2: Hold spotlight lock briefly before sleek CRED upward dissolve
+        // Phase 2: Hold spotlight lock briefly (and wait for preferences readiness) before sleek CRED upward dissolve
         if (!exitRequested) {
             delay(360L)
+        }
+        while (!exitRequested && !currentIsReady) {
+            delay(16L)
         }
 
         if (!exitRequested) {
@@ -169,6 +175,9 @@ fun PhoneShieldSplashOverlay(
 
     LaunchedEffect(exitRequested) {
         if (!exitRequested) return@LaunchedEffect
+        while (!currentIsReady) {
+            delay(16L)
+        }
         overlayAlpha.animateTo(0f, tween(durationMillis = 160, easing = FastOutSlowInEasing))
         dispatchFinished()
     }

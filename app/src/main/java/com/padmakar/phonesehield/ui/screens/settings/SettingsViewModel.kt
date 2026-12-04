@@ -3,6 +3,7 @@ package com.padmakar.phonesehield.ui.screens.settings
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.padmakar.phonesehield.core.camera.FaceSignatureMatcher
+import com.padmakar.phonesehield.core.camera.OwnerEnrollmentStep
 import com.padmakar.phonesehield.core.camera.OwnerFaceExtractionResult
 import com.padmakar.phonesehield.core.camera.OwnerFaceVerifier
 import com.padmakar.phonesehield.core.camera.OwnerVerificationOutcome
@@ -41,6 +42,10 @@ data class SettingsUiState(
     val cameraAvailability: CameraMonitoringAvailability = CameraMonitoringAvailability.OPTED_OUT,
     val showOwnerEnrollCamera: Boolean = false,
     val showOwnerTestCamera: Boolean = false,
+    val activeEnrollmentStep: OwnerEnrollmentStep = OwnerEnrollmentStep.STRAIGHT_FRONT,
+    val isProcessingEnrollment: Boolean = false,
+    val enrollmentFeedback: String? = null,
+    val enrollmentFeedbackIsError: Boolean = false,
     val feedbackMessage: String? = null,
 )
 
@@ -58,6 +63,9 @@ class SettingsViewModel @Inject constructor(
     private val permissionsFlow = MutableStateFlow(permissionChecker.getSnapshot())
     private val showOwnerEnrollCameraFlow = MutableStateFlow(false)
     private val showOwnerTestCameraFlow = MutableStateFlow(false)
+    private val activeEnrollmentStepFlow = MutableStateFlow(OwnerEnrollmentStep.STRAIGHT_FRONT)
+    private val isProcessingEnrollmentFlow = MutableStateFlow(false)
+    private val enrollmentFeedbackFlow = MutableStateFlow<Pair<String, Boolean>?>(null)
     private val feedbackFlow = MutableStateFlow<String?>(null)
 
     private val serviceStateFlow = combine(
@@ -68,38 +76,67 @@ class SettingsViewModel @Inject constructor(
     private val overlayFlow = combine(
         showOwnerEnrollCameraFlow,
         showOwnerTestCameraFlow,
-        feedbackFlow,
-    ) { enrollOpen, testOpen, feedback -> Triple(enrollOpen, testOpen, feedback) }
+        activeEnrollmentStepFlow,
+        isProcessingEnrollmentFlow,
+        enrollmentFeedbackFlow,
+    ) { enrollOpen, testOpen, step, processing, enrollFeedback ->
+        OverlaySnapshot(enrollOpen, testOpen, step, processing, enrollFeedback)
+    }
 
     val uiState: StateFlow<SettingsUiState> = combine(
-        preferencesRepository.observePreferences(),
-        securityRepository.observeMonitoringConfiguration(),
-        serviceStateFlow,
-        permissionsFlow,
+        combine(
+            preferencesRepository.observePreferences(),
+            securityRepository.observeMonitoringConfiguration(),
+            serviceStateFlow,
+            permissionsFlow,
+        ) { prefs, config, serviceState, perms ->
+            CoreSettingsSnapshot(prefs, config, serviceState, perms)
+        },
         overlayFlow,
-    ) { prefs, config, (running, cameraFgs), perms, (enrollOpen, testOpen, feedback) ->
-        val activeRunning = running && config.isMonitoringEnabled
+        feedbackFlow,
+    ) { core, overlay, feedback ->
+        val (running, cameraFgs) = core.serviceState
+        val activeRunning = running && core.config.isMonitoringEnabled
         val availability = permissionChecker.evaluateCameraMonitoringAvailability(
-            preferences = prefs,
+            preferences = core.prefs,
             isServiceRunning = activeRunning,
             isCameraFgsActive = activeRunning && cameraFgs,
-            snapshot = perms,
+            snapshot = core.perms,
         )
         SettingsUiState(
-            preferences = prefs,
-            monitoringConfig = config,
+            preferences = core.prefs,
+            monitoringConfig = core.config,
             isServiceRunning = activeRunning,
             isCameraFgsActive = activeRunning && cameraFgs,
-            permissions = perms,
+            permissions = core.perms,
             cameraAvailability = availability,
-            showOwnerEnrollCamera = enrollOpen,
-            showOwnerTestCamera = testOpen,
+            showOwnerEnrollCamera = overlay.showEnroll,
+            showOwnerTestCamera = overlay.showTest,
+            activeEnrollmentStep = overlay.step,
+            isProcessingEnrollment = overlay.isProcessing,
+            enrollmentFeedback = overlay.feedback?.first,
+            enrollmentFeedbackIsError = overlay.feedback?.second == true,
             feedbackMessage = feedback,
         )
     }.stateIn(
         scope = viewModelScope,
         started = SharingStarted.WhileSubscribed(5_000),
         initialValue = SettingsUiState(),
+    )
+
+    private data class CoreSettingsSnapshot(
+        val prefs: SecurityPreferences,
+        val config: MonitoringConfiguration,
+        val serviceState: Pair<Boolean, Boolean>,
+        val perms: PermissionReadinessSnapshot,
+    )
+
+    private data class OverlaySnapshot(
+        val showEnroll: Boolean,
+        val showTest: Boolean,
+        val step: OwnerEnrollmentStep,
+        val isProcessing: Boolean,
+        val feedback: Pair<String, Boolean>?,
     )
 
     fun refreshPermissions() {
@@ -295,51 +332,99 @@ class SettingsViewModel @Inject constructor(
             feedbackFlow.value = "Grant Camera permission first to enroll your Owner Face."
             return
         }
-        showOwnerEnrollCameraFlow.value = true
+        viewModelScope.launch {
+            val enrolledKeys = preferencesRepository.observePreferences().first().ownerFaceTemplates
+                .mapNotNull { it.qualityMetadata?.angleStepKey }
+                .toSet()
+            activeEnrollmentStepFlow.value = OwnerEnrollmentStep.entries.firstOrNull {
+                it.key !in enrolledKeys
+            } ?: OwnerEnrollmentStep.STRAIGHT_FRONT
+            enrollmentFeedbackFlow.value = null
+            isProcessingEnrollmentFlow.value = false
+            showOwnerEnrollCameraFlow.value = true
+        }
+    }
+
+    fun selectEnrollmentStep(step: OwnerEnrollmentStep) {
+        activeEnrollmentStepFlow.value = step
+        enrollmentFeedbackFlow.value = null
     }
 
     fun closeOwnerFaceEnrollment() {
         showOwnerEnrollCameraFlow.value = false
+        isProcessingEnrollmentFlow.value = false
+        enrollmentFeedbackFlow.value = null
+        val count = uiState.value.preferences.ownerFaceTemplates.size
+        if (count > 0) {
+            feedbackFlow.value = "Owner face profile updated ($count/5 templates enrolled)."
+        }
     }
 
     fun createTempOwnerEnrollFile(): File = imageStorage.createCaptureFile()
 
     fun onOwnerFaceCaptured(filePath: String) {
-        showOwnerEnrollCameraFlow.value = false
+        val capturedStep = activeEnrollmentStepFlow.value
+        isProcessingEnrollmentFlow.value = true
+        enrollmentFeedbackFlow.value = null
         viewModelScope.launch {
-            val currentCount = preferencesRepository.observePreferences().first().ownerFaceTemplates.size
             val result = ownerFaceVerifier.extractFaceTemplate(
                 filePath = filePath,
-                label = "Owner Angle ${currentCount + 1}",
+                label = capturedStep.shortTitle,
+                stepKey = capturedStep.key,
+                stepTitle = capturedStep.shortTitle,
             )
             withContext(Dispatchers.IO) {
                 imageStorage.deleteFileAtPath(filePath)
             }
+            isProcessingEnrollmentFlow.value = false
             when (result) {
                 is OwnerFaceExtractionResult.Success -> {
                     preferencesRepository.addOwnerFaceTemplate(result.template)
-                    val newCount = preferencesRepository.observePreferences().first().ownerFaceTemplates.size
+                    val templates = preferencesRepository.observePreferences().first().ownerFaceTemplates
+                    val enrolledKeys = templates.mapNotNull { it.qualityMetadata?.angleStepKey }.toSet()
+                    val nextStep = OwnerEnrollmentStep.entries.firstOrNull { it.key !in enrolledKeys }
+                    if (nextStep != null) {
+                        activeEnrollmentStepFlow.value = nextStep
+                        enrollmentFeedbackFlow.value =
+                            "${capturedStep.shortTitle} saved (${templates.size}/5). Next: ${nextStep.shortTitle}." to false
+                    } else {
+                        enrollmentFeedbackFlow.value =
+                            "All 5 angles saved (${templates.size}/5)! Tap Done to finish or re-capture any step." to false
+                    }
                     feedbackFlow.value =
-                        "Owner face template saved ($newCount/5). Unlocks matching you will stay silent."
+                        "Owner face profile updated (${templates.size}/5). Unlocks matching you stay silent."
+                }
+                is OwnerFaceExtractionResult.QualityGateFailed -> {
+                    enrollmentFeedbackFlow.value = result.reason to true
                 }
                 OwnerFaceExtractionResult.NoFaceDetected -> {
-                    feedbackFlow.value =
-                        "No clear face detected. Face the front camera in good light and try again."
+                    enrollmentFeedbackFlow.value =
+                        "No clear face detected. Center your face inside the oval in clear light." to true
                 }
                 is OwnerFaceExtractionResult.MultipleFacesDetected -> {
-                    feedbackFlow.value =
-                        "${result.count} faces detected. Ensure only your face is in frame during enrollment."
+                    enrollmentFeedbackFlow.value =
+                        "${result.count} faces detected. Ensure only the owner is in frame." to true
                 }
                 is OwnerFaceExtractionResult.Error -> {
-                    feedbackFlow.value = result.reason
+                    enrollmentFeedbackFlow.value = result.reason to true
                 }
             }
         }
     }
 
     fun onOwnerEnrollError(error: String) {
+        isProcessingEnrollmentFlow.value = false
         showOwnerEnrollCameraFlow.value = false
+        enrollmentFeedbackFlow.value = null
         feedbackFlow.value = error
+    }
+
+    fun removeOwnerFaceTemplate(templateId: String) {
+        viewModelScope.launch {
+            preferencesRepository.removeOwnerFaceTemplate(templateId)
+            val remaining = preferencesRepository.observePreferences().first().ownerFaceTemplates.size
+            feedbackFlow.value = "Removed owner face template ($remaining/5 remaining)."
+        }
     }
 
     fun setOwnerMatchThresholdPercent(percent: Int) {

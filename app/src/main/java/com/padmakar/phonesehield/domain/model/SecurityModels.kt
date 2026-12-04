@@ -15,6 +15,7 @@ enum class EventType(val displayName: String) {
     CHARGER_DISCONNECTED("Charger Unplugged"),
     EDR_DETECTION("EDR Detection"),
     RESPONSE_ACTION("EDR Response"),
+    PERMISSION_ALERT("Permission Alert"),
 }
 
 enum class DetectionMethod(val displayName: String, val explanation: String) {
@@ -84,10 +85,17 @@ data class SecurityEvent(
         get() = eventType == EventType.FAILED_AUTH ||
             eventType == EventType.INTRUDER_CAPTURE ||
             eventType == EventType.CHARGER_DISCONNECTED ||
-            (eventType == EventType.EDR_DETECTION &&
+            ((eventType == EventType.EDR_DETECTION || eventType == EventType.PERMISSION_ALERT) &&
                 (severity == EventSeverity.HIGH || severity == EventSeverity.CRITICAL)) ||
             severity == EventSeverity.HIGH ||
             severity == EventSeverity.CRITICAL
+
+    val isOwnAppServiceLog: Boolean
+        get() = sourceModule == "PhoneShieldMonitoringService" ||
+            sourceModule == "BootCompletedReceiver" ||
+            (sourceModule == "PermissionMonitor" && !isSuspicious) ||
+            eventType == EventType.MONITORING_STARTED ||
+            eventType == EventType.MONITORING_STOPPED
 }
 
 data class IntruderPhoto(
@@ -282,6 +290,9 @@ data class SecurityPreferences(
     val ownerFaceLastEnrolledAtMillis: Long? = null,
     val lastFailedAuthAtMillis: Long? = null,
     val ownerMatchThresholdPercent: Int = 65,
+    val hasCompletedWalkthrough: Boolean = false,
+    val permissionGrantSnapshotJson: String = "",
+    val lastSpoofingAlertSignature: String = "",
 ) {
     val ownerFaceTemplates: List<OwnerFaceTemplate>
         get() = OwnerFaceProfileCodec.decode(ownerFaceTemplatesJson)

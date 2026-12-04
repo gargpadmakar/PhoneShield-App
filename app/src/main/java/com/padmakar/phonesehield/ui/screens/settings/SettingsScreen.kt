@@ -29,6 +29,7 @@ import androidx.compose.material.icons.filled.Info
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.MenuBook
 import androidx.compose.material.icons.filled.Palette
+import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.PrivacyTip
 import androidx.compose.material.icons.filled.Security
 import androidx.compose.material.icons.filled.Storage
@@ -71,6 +72,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.BuildConfig
 import com.example.R
 import com.padmakar.phonesehield.core.camera.FaceSignatureMatcher
+import com.padmakar.phonesehield.core.camera.OwnerEnrollmentStep
 import com.padmakar.phonesehield.core.security.BiometricLockHelper
 import com.padmakar.phonesehield.core.security.PermissionStatusChecker
 import com.padmakar.phonesehield.domain.model.CameraMonitoringAvailability
@@ -93,6 +95,7 @@ private enum class ClearActionType(val label: String) {
 fun SettingsScreen(
     modifier: Modifier = Modifier,
     onOpenUserManual: () -> Unit = {},
+    onReplayWalkthrough: () -> Unit = {},
     viewModel: SettingsViewModel = hiltViewModel(),
 ) {
     val context = LocalContext.current
@@ -145,15 +148,31 @@ fun SettingsScreen(
     ) { viewModel.refreshPermissions() }
 
     if (uiState.showOwnerEnrollCamera) {
+        val completedStepKeys = remember(prefs.ownerFaceTemplates) {
+            prefs.ownerFaceTemplates
+                .mapNotNull { it.qualityMetadata?.angleStepKey }
+                .filter { it.isNotBlank() }
+                .toSet()
+        }
         CameraXCaptureDialog(
             hasFrontCamera = perms.hasFrontCamera,
             createOutputFile = viewModel::createTempOwnerEnrollFile,
             onCaptured = viewModel::onOwnerFaceCaptured,
             onError = viewModel::onOwnerEnrollError,
             onDismiss = viewModel::closeOwnerFaceEnrollment,
-            badgeLabel = "Owner Face Enrollment (ML Kit)",
-            instructionText = "Center your face in good lighting. PhoneShield aligns facial landmarks with ML Kit, stores a local mathematical descriptor, and deletes the photo immediately.",
-            shutterLabel = "Enroll Owner Face Angle",
+            badgeLabel = "Guided Owner Face Enrollment (5 Angles)",
+            instructionText = "Center your face inside the oval with both eyes open.",
+            shutterLabel = "Enroll Angle",
+            isProcessing = uiState.isProcessingEnrollment,
+            showFaceGuideOverlay = true,
+            enrollmentSteps = OwnerEnrollmentStep.entries,
+            activeEnrollmentStep = uiState.activeEnrollmentStep,
+            completedStepKeys = completedStepKeys,
+            onSelectEnrollmentStep = viewModel::selectEnrollmentStep,
+            feedbackBannerText = uiState.enrollmentFeedback,
+            feedbackIsError = uiState.enrollmentFeedbackIsError,
+            doneButtonLabel = "Done (${prefs.ownerFaceTemplates.size}/5)",
+            onDone = viewModel::closeOwnerFaceEnrollment,
         )
     }
 
@@ -342,13 +361,60 @@ fun SettingsScreen(
                         }
                         Text(
                             text = if (enrolledCount > 0) {
-                                "On-device ML Kit extracts facial landmarks, HOG texture, and illumination-normalized features locally. Any unlock scoring below ${prefs.ownerMatchThresholdPercent}% similarity triggers a Stranger Unlock alert."
+                                "On-device ML Kit aligns eye centers, applies CLAHE lighting normalization + 24×24 HOG & geometry features locally. Unlocks below ${prefs.ownerMatchThresholdPercent}% similarity across a 3-frame burst alert as Stranger."
                             } else {
-                                "Enroll 1–3 front-camera angles so on-device ML Kit verifies your face on unlock and raises alerts only when a stranger unlocks your phone."
+                                "Enroll 3–5 guided angles (front, left/right, different lighting) with eyes open and face ≥25% frame width so unlocks match you reliably across lighting and angles."
                             },
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
+
+                        if (prefs.ownerFaceTemplates.isNotEmpty()) {
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                                modifier = Modifier.testTag("owner_face_templates_list"),
+                            ) {
+                                prefs.ownerFaceTemplates.forEach { template ->
+                                    val meta = template.qualityMetadata
+                                    val detailSuffix = if (meta != null && meta.faceWidthRatio > 0f) {
+                                        " • ${(meta.faceWidthRatio * 100f).roundToInt()}%W • ${meta.yawDegrees.roundToInt()}°"
+                                    } else {
+                                        ""
+                                    }
+                                    Surface(
+                                        shape = MaterialTheme.shapes.small,
+                                        color = MaterialTheme.colorScheme.surface,
+                                        border = BorderStroke(1.dp, securityColors.cardBorder),
+                                        modifier = Modifier.testTag("owner_template_chip_${template.id}"),
+                                    ) {
+                                        Row(
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                            modifier = Modifier.padding(start = 10.dp, end = 2.dp, top = 2.dp, bottom = 2.dp),
+                                        ) {
+                                            Text(
+                                                text = "${template.label}$detailSuffix",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurface,
+                                            )
+                                            androidx.compose.material3.IconButton(
+                                                onClick = { viewModel.removeOwnerFaceTemplate(template.id) },
+                                                modifier = Modifier
+                                                    .padding(0.dp)
+                                                    .testTag("remove_owner_template_${template.id}"),
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Filled.DeleteOutline,
+                                                    contentDescription = "Remove ${template.label}",
+                                                    tint = securityColors.alertRed,
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
 
                         HorizontalDivider(color = securityColors.cardBorder)
 
@@ -947,6 +1013,17 @@ fun SettingsScreen(
                             modifier = Modifier.padding(end = 6.dp),
                         )
                         Text("User Manual & Guide")
+                    }
+                    OutlinedButton(
+                        onClick = onReplayWalkthrough,
+                        modifier = Modifier.testTag("settings_replay_walkthrough_button"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.PlayArrow,
+                            contentDescription = null,
+                            modifier = Modifier.padding(end = 6.dp),
+                        )
+                        Text("Replay Walkthrough")
                     }
                     OutlinedButton(
                         onClick = { showPrivacyDialog = true },

@@ -29,6 +29,7 @@ data class SecurityColors(
     val heroNavyStart: Color,
     val heroNavyEnd: Color,
     val cardBorder: Color,
+    val screenTimePalette: List<Color>,
 )
 
 private val DarkSecurityColors = SecurityColors(
@@ -44,6 +45,15 @@ private val DarkSecurityColors = SecurityColors(
     heroNavyStart = NavyDeep,
     heroNavyEnd = NavyCardElevated,
     cardBorder = NavyBorderDark,
+    screenTimePalette = listOf(
+        ChartBlueDark,
+        ChartCoralDark,
+        ChartAmberDark,
+        ChartEmeraldDark,
+        ChartVioletDark,
+        ChartCyanDark,
+        ChartOrangeOtherDark,
+    ),
 )
 
 private val LightSecurityColors = SecurityColors(
@@ -59,6 +69,15 @@ private val LightSecurityColors = SecurityColors(
     heroNavyStart = NavyDeep,
     heroNavyEnd = NavyCardElevated,
     cardBorder = IceBorderLight,
+    screenTimePalette = listOf(
+        ChartBlueLight,
+        ChartCoralLight,
+        ChartAmberLight,
+        ChartEmeraldLight,
+        ChartVioletLight,
+        ChartCyanLight,
+        ChartOrangeOtherLight,
+    ),
 )
 
 val LocalSecurityColors = staticCompositionLocalOf { DarkSecurityColors }

@@ -95,6 +95,9 @@ interface SecurityEventDao {
     @Query("SELECT COUNT(*) FROM security_events WHERE eventType = 'DEVICE_UNLOCK'")
     fun observeUnlockCount(): Flow<Int>
 
+    @Query("SELECT COUNT(*) FROM security_events WHERE eventType = 'DEVICE_UNLOCK' AND timestampMillis >= :sinceMillis")
+    fun observeUnlockCountSince(sinceMillis: Long): Flow<Int>
+
     @Query("SELECT COUNT(*) FROM security_events WHERE eventType = 'SCREEN_ON'")
     fun observeScreenOnCount(): Flow<Int>
 

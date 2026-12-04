@@ -7,13 +7,17 @@ import androidx.camera.core.ImageCaptureException
 import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -25,15 +29,21 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.CameraAlt
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.NoPhotography
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -45,13 +55,20 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.padmakar.phonesehield.core.camera.OwnerEnrollmentStep
 import com.padmakar.phonesehield.ui.components.BadgeTone
 import com.padmakar.phonesehield.ui.components.EdgeToEdgeFullScreenDialog
 import com.padmakar.phonesehield.ui.components.StatusBadge
@@ -69,6 +86,16 @@ fun CameraXCaptureDialog(
     badgeLabel: String = "Front Camera Only",
     instructionText: String = "Front-camera photos are stored strictly in app-private storage with explicit user consent. Rear camera fallback is disabled.",
     shutterLabel: String = "Capture Front Photo",
+    isProcessing: Boolean = false,
+    showFaceGuideOverlay: Boolean = false,
+    enrollmentSteps: List<OwnerEnrollmentStep> = emptyList(),
+    activeEnrollmentStep: OwnerEnrollmentStep? = null,
+    completedStepKeys: Set<String> = emptySet(),
+    onSelectEnrollmentStep: ((OwnerEnrollmentStep) -> Unit)? = null,
+    feedbackBannerText: String? = null,
+    feedbackIsError: Boolean = false,
+    doneButtonLabel: String? = null,
+    onDone: (() -> Unit)? = null,
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -138,7 +165,11 @@ fun CameraXCaptureDialog(
                     .fillMaxSize()
                     .windowInsetsPadding(WindowInsets.safeDrawing),
             ) {
-                val maxBottomControlsHeight = (maxHeight * 0.36f).coerceAtLeast(120.dp)
+                val maxBottomControlsHeight = if (enrollmentSteps.isNotEmpty()) {
+                    (maxHeight * 0.44f).coerceAtLeast(180.dp)
+                } else {
+                    (maxHeight * 0.36f).coerceAtLeast(120.dp)
+                }
 
                 Column(modifier = Modifier.fillMaxSize()) {
                     FlowRow(
@@ -150,7 +181,7 @@ fun CameraXCaptureDialog(
                         verticalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
                         StatusBadge(
-                            label = badgeLabel,
+                            label = activeEnrollmentStep?.badgeLabel ?: badgeLabel,
                             tone = if (hasFrontCamera) BadgeTone.SUCCESS else BadgeTone.DANGER,
                         )
                         IconButton(
@@ -174,6 +205,96 @@ fun CameraXCaptureDialog(
                                 factory = { previewView },
                                 modifier = Modifier.fillMaxSize(),
                             )
+
+                            if (showFaceGuideOverlay) {
+                                val guideColor = when {
+                                    feedbackIsError -> securityColors.alertRed
+                                    activeEnrollmentStep?.key in completedStepKeys -> securityColors.statusGreen
+                                    else -> MaterialTheme.colorScheme.primary
+                                }
+                                Canvas(modifier = Modifier.fillMaxSize()) {
+                                    val ovalW = size.width * 0.58f
+                                    val ovalH = (size.height * 0.64f).coerceAtLeast(ovalW * 1.18f)
+                                    val clampedH = ovalH.coerceAtMost(size.height * 0.82f)
+                                    val left = (size.width - ovalW) / 2f
+                                    val top = (size.height - clampedH) / 2f
+
+                                    // Outer guide halo
+                                    drawOval(
+                                        color = guideColor.copy(alpha = 0.22f),
+                                        topLeft = Offset(left - 6.dp.toPx(), top - 6.dp.toPx()),
+                                        size = Size(ovalW + 12.dp.toPx(), clampedH + 12.dp.toPx()),
+                                        style = Stroke(width = 2.dp.toPx()),
+                                    )
+                                    // Crisp alignment oval
+                                    drawOval(
+                                        color = guideColor,
+                                        topLeft = Offset(left, top),
+                                        size = Size(ovalW, clampedH),
+                                        style = Stroke(
+                                            width = 3.dp.toPx(),
+                                            pathEffect = PathEffect.dashPathEffect(floatArrayOf(18f, 10f), 0f),
+                                        ),
+                                    )
+                                    // Eye-line ticks inside upper 38% of oval
+                                    val eyeY = top + clampedH * 0.38f
+                                    drawLine(
+                                        color = guideColor.copy(alpha = 0.65f),
+                                        start = Offset(left + ovalW * 0.18f, eyeY),
+                                        end = Offset(left + ovalW * 0.34f, eyeY),
+                                        strokeWidth = 2.dp.toPx(),
+                                    )
+                                    drawLine(
+                                        color = guideColor.copy(alpha = 0.65f),
+                                        start = Offset(left + ovalW * 0.66f, eyeY),
+                                        end = Offset(left + ovalW * 0.82f, eyeY),
+                                        strokeWidth = 2.dp.toPx(),
+                                    )
+                                }
+
+                                if (enrollmentSteps.isNotEmpty()) {
+                                    Surface(
+                                        color = Color.Black.copy(alpha = 0.62f),
+                                        shape = RoundedCornerShape(999.dp),
+                                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.25f)),
+                                        modifier = Modifier
+                                            .align(Alignment.TopCenter)
+                                            .padding(top = 12.dp),
+                                    ) {
+                                        Text(
+                                            text = "Enrolled ${completedStepKeys.size}/5 • Min 3 recommended • Face ≥ 25% width",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = Color.White,
+                                            modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                        )
+                                    }
+                                }
+                            }
+
+                            if (isProcessing) {
+                                Surface(
+                                    color = Color.Black.copy(alpha = 0.72f),
+                                    shape = RoundedCornerShape(16.dp),
+                                    modifier = Modifier.align(Alignment.Center),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                    ) {
+                                        CircularProgressIndicator(
+                                            modifier = Modifier.size(20.dp),
+                                            strokeWidth = 2.5.dp,
+                                            color = Color.White,
+                                        )
+                                        Text(
+                                            text = "Validating eyes, pose & landmarks…",
+                                            style = MaterialTheme.typography.labelMedium,
+                                            color = Color.White,
+                                        )
+                                    }
+                                }
+                            }
                         } else {
                             Column(
                                 modifier = Modifier
@@ -211,56 +332,156 @@ fun CameraXCaptureDialog(
                             .heightIn(max = maxBottomControlsHeight)
                             .verticalScroll(rememberScrollState())
                             .background(MaterialTheme.colorScheme.surface)
-                            .padding(horizontal = 20.dp, vertical = 14.dp),
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
+                        if (enrollmentSteps.isNotEmpty()) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .horizontalScroll(rememberScrollState()),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                enrollmentSteps.forEachIndexed { idx, step ->
+                                    val isDone = step.key in completedStepKeys
+                                    val isSelected = activeEnrollmentStep == step
+                                    FilterChip(
+                                        selected = isSelected,
+                                        onClick = { onSelectEnrollmentStep?.invoke(step) },
+                                        leadingIcon = if (isDone) {
+                                            {
+                                                Icon(
+                                                    imageVector = Icons.Filled.Check,
+                                                    contentDescription = "Captured",
+                                                    modifier = Modifier.size(16.dp),
+                                                )
+                                            }
+                                        } else {
+                                            null
+                                        },
+                                        label = { Text("${idx + 1}. ${step.shortTitle}") },
+                                        colors = if (isDone && !isSelected) {
+                                            FilterChipDefaults.filterChipColors(
+                                                containerColor = securityColors.statusGreen.copy(alpha = 0.14f),
+                                                labelColor = securityColors.statusGreen,
+                                                iconColor = securityColors.statusGreen,
+                                            )
+                                        } else {
+                                            FilterChipDefaults.filterChipColors()
+                                        },
+                                        modifier = Modifier.testTag("enroll_step_chip_${step.key}"),
+                                    )
+                                }
+                            }
+                        }
+
+                        feedbackBannerText?.let { msg ->
+                            Surface(
+                                shape = MaterialTheme.shapes.small,
+                                color = if (feedbackIsError) {
+                                    securityColors.alertRedContainer.copy(alpha = 0.72f)
+                                } else {
+                                    securityColors.statusGreen.copy(alpha = 0.15f)
+                                },
+                                border = BorderStroke(
+                                    width = 1.dp,
+                                    color = if (feedbackIsError) {
+                                        securityColors.alertRed.copy(alpha = 0.5f)
+                                    } else {
+                                        securityColors.statusGreen.copy(alpha = 0.5f)
+                                    },
+                                ),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .widthIn(max = 520.dp)
+                                    .testTag("camerax_feedback_banner"),
+                            ) {
+                                Text(
+                                    text = msg,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = FontWeight.Medium,
+                                    color = if (feedbackIsError) {
+                                        securityColors.alertRed
+                                    } else {
+                                        securityColors.statusGreen
+                                    },
+                                    textAlign = TextAlign.Center,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                )
+                            }
+                        }
+
                         Text(
-                            text = instructionText,
+                            text = activeEnrollmentStep?.instruction ?: instructionText,
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             textAlign = TextAlign.Center,
                             modifier = Modifier.widthIn(max = 520.dp),
                         )
 
-                        Button(
-                            enabled = hasFrontCamera && !isCapturing && imageCapture != null,
-                            onClick = {
-                                val capture = imageCapture ?: return@Button
-                                isCapturing = true
-                                val outputFile = createOutputFile()
-                                val options = ImageCapture.OutputFileOptions.Builder(outputFile).build()
-                                capture.takePicture(
-                                    options,
-                                    ContextCompat.getMainExecutor(context),
-                                    object : ImageCapture.OnImageSavedCallback {
-                                        override fun onImageSaved(outputFileResults: ImageCapture.OutputFileResults) {
-                                            isCapturing = false
-                                            onCaptured(outputFile.absolutePath)
-                                        }
-
-                                        override fun onError(exception: ImageCaptureException) {
-                                            isCapturing = false
-                                            outputFile.delete()
-                                            onError(exception.localizedMessage ?: "CameraX capture failed.")
-                                        }
-                                    },
-                                )
-                            },
+                        Row(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .widthIn(max = 360.dp)
-                                .clip(CircleShape)
-                                .testTag("camerax_shutter_button"),
+                                .widthIn(max = 460.dp),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Icon(
-                                imageVector = Icons.Filled.CameraAlt,
-                                contentDescription = "Capture photo",
+                            Button(
+                                enabled = hasFrontCamera && !isCapturing && !isProcessing && imageCapture != null,
+                                onClick = {
+                                    val capture = imageCapture ?: return@Button
+                                    isCapturing = true
+                                    val outputFile = createOutputFile()
+                                    val options = ImageCapture.OutputFileOptions.Builder(outputFile).build()
+                                    capture.takePicture(
+                                        options,
+                                        ContextCompat.getMainExecutor(context),
+                                        object : ImageCapture.OnImageSavedCallback {
+                                            override fun onImageSaved(outputFileResults: ImageCapture.OutputFileResults) {
+                                                isCapturing = false
+                                                onCaptured(outputFile.absolutePath)
+                                            }
+
+                                            override fun onError(exception: ImageCaptureException) {
+                                                isCapturing = false
+                                                outputFile.delete()
+                                                onError(exception.localizedMessage ?: "CameraX capture failed.")
+                                            }
+                                        },
+                                    )
+                                },
                                 modifier = Modifier
-                                    .padding(end = 8.dp)
-                                    .size(20.dp),
-                            )
-                            Text(if (isCapturing) "Saving…" else shutterLabel)
+                                    .weight(1f)
+                                    .clip(CircleShape)
+                                    .testTag("camerax_shutter_button"),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.CameraAlt,
+                                    contentDescription = "Capture photo",
+                                    modifier = Modifier
+                                        .padding(end = 8.dp)
+                                        .size(20.dp),
+                                )
+                                Text(
+                                    when {
+                                        isCapturing -> "Saving…"
+                                        isProcessing -> "Checking…"
+                                        activeEnrollmentStep != null -> "Capture ${activeEnrollmentStep.shortTitle}"
+                                        else -> shutterLabel
+                                    }
+                                )
+                            }
+
+                            if (doneButtonLabel != null && onDone != null) {
+                                OutlinedButton(
+                                    onClick = onDone,
+                                    enabled = !isCapturing && !isProcessing,
+                                    modifier = Modifier.testTag("camerax_done_button"),
+                                ) {
+                                    Text(doneButtonLabel)
+                                }
+                            }
                         }
                     }
                 }

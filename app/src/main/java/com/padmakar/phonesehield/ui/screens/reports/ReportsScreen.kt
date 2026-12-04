@@ -106,8 +106,13 @@ fun ReportsScreen(
         }
     }
 
+    var skipInitialResume by remember { mutableStateOf(true) }
     LifecycleResumeEffect(Unit) {
-        viewModel.refreshUsageStats()
+        if (skipInitialResume) {
+            skipInitialResume = false
+        } else {
+            viewModel.refreshUsageStats()
+        }
         onPauseOrDispose { }
     }
 
@@ -323,6 +328,9 @@ fun ReportsScreen(
                         totalScreenTimeMillis = overview.totalPeriodScreenTimeMillis,
                         dailyPoints = overview.dailyScreenTime,
                         topApp = overview.appUsage.firstOrNull(),
+                        apps = overview.appUsage,
+                        unlockCount = maxOf(unlockCount, uiState.osUnlockCount),
+                        trackedAppsCount = overview.appUsage.size,
                         onClick = onNavigateToScreenTime,
                     )
                 }

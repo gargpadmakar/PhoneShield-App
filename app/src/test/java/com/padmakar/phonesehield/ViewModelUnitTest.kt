@@ -135,6 +135,8 @@ class ViewModelUnitTest {
         prefsRepo.setAutoSirenOnFailedAuth(true)
         prefsRepo.setPackageTrusted("com.example.sideload", true)
         prefsRepo.setOwnerMatchThresholdPercent(80)
+        prefsRepo.setHasCompletedWalkthrough(true)
+        prefsRepo.setPermissionMonitorState("{\"com.demo\":[\"LOCATION\"]}", "CAPABLE|false|com.demo")
 
         val updated = prefsRepo.observePreferences().first()
         assertEquals(ThemeMode.LIGHT, updated.themeMode)
@@ -147,6 +149,9 @@ class ViewModelUnitTest {
         assertEquals(true, updated.autoSirenOnFailedAuth)
         assertEquals(setOf("com.example.sideload"), updated.trustedPackages)
         assertEquals(80, updated.ownerMatchThresholdPercent)
+        assertEquals(true, updated.hasCompletedWalkthrough)
+        assertEquals("{\"com.demo\":[\"LOCATION\"]}", updated.permissionGrantSnapshotJson)
+        assertEquals("CAPABLE|false|com.demo", updated.lastSpoofingAlertSignature)
 
         prefsRepo.resetAllPreferences()
         val reset = prefsRepo.observePreferences().first()
@@ -160,6 +165,9 @@ class ViewModelUnitTest {
         assertEquals(false, reset.autoSirenOnFailedAuth)
         assertEquals(emptySet<String>(), reset.trustedPackages)
         assertEquals(65, reset.ownerMatchThresholdPercent)
+        assertEquals(false, reset.hasCompletedWalkthrough)
+        assertEquals("", reset.permissionGrantSnapshotJson)
+        assertEquals("", reset.lastSpoofingAlertSignature)
     }
 
     @Test
@@ -175,6 +183,12 @@ class ViewModelUnitTest {
         advanceUntilIdle()
 
         assertEquals(true, mainViewModel.shellState.value.isBiometricUnlocked)
+        assertEquals(true, mainViewModel.shellState.value.isPreferencesLoaded)
+        assertEquals(false, mainViewModel.shellState.value.preferences.hasCompletedWalkthrough)
+
+        mainViewModel.setWalkthroughCompleted(true)
+        advanceUntilIdle()
+        assertEquals(true, mainViewModel.shellState.value.preferences.hasCompletedWalkthrough)
 
         prefsRepo.setBiometricLockEnabled(true)
         advanceUntilIdle()

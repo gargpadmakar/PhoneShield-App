@@ -1,5 +1,10 @@
 package com.padmakar.phonesehield.ui.navigation
 
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -55,6 +60,7 @@ import androidx.compose.ui.platform.testTag
 import com.padmakar.phonesehield.ui.components.FullScreenOverlayState
 import com.padmakar.phonesehield.ui.components.LocalFullScreenOverlay
 import com.padmakar.phonesehield.ui.components.PhoneShieldSplashOverlay
+import com.padmakar.phonesehield.ui.components.PhoneShieldWalkthroughOverlay
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -77,10 +83,12 @@ import com.padmakar.phonesehield.ui.screens.edr.EdrConsoleScreen
 import com.padmakar.phonesehield.ui.screens.gallery.IntruderGalleryScreen
 import com.padmakar.phonesehield.ui.screens.history.ActivityHistoryScreen
 import com.padmakar.phonesehield.ui.screens.manual.UserManualScreen
+import com.padmakar.phonesehield.ui.screens.permissions.PermissionAuditScreen
 import com.padmakar.phonesehield.ui.screens.reports.ReportsScreen
 import com.padmakar.phonesehield.ui.screens.screentime.ScreenTimeDetailScreen
 import com.padmakar.phonesehield.ui.screens.settings.SettingsScreen
 import com.padmakar.phonesehield.ui.theme.LocalSecurityColors
+import com.padmakar.phonesehield.ui.theme.NavyAbyss
 import com.padmakar.phonesehield.ui.theme.PhoneShieldTheme
 
 @Composable
@@ -89,24 +97,82 @@ fun PhoneShieldAppRoot(
 ) {
     val shellState by mainViewModel.shellState.collectAsStateWithLifecycle()
     var showSplash by rememberSaveable { mutableStateOf(true) }
+    var showWalkthroughReplay by rememberSaveable { mutableStateOf(false) }
+    var firstLaunchCompletedLocally by rememberSaveable { mutableStateOf(false) }
 
     PhoneShieldTheme(
         themeMode = shellState.preferences.themeMode,
         highContrastAlerts = shellState.preferences.highContrastAlerts,
     ) {
         val biometricLocked = !shellState.isBiometricUnlocked && shellState.preferences.biometricLockEnabled
+        val hasCompletedFirstLaunch = shellState.preferences.hasCompletedWalkthrough || firstLaunchCompletedLocally
+        val showFirstLaunchWalkthrough = shellState.isPreferencesLoaded &&
+            !biometricLocked &&
+            !hasCompletedFirstLaunch
+
         Box(modifier = Modifier.fillMaxSize()) {
-            if (!showSplash && biometricLocked) {
-                BiometricLockGateScreen(
-                    onUnlocked = mainViewModel::onBiometricAuthenticated,
-                )
-            } else if (!biometricLocked) {
-                PhoneShieldScaffold(shellState = shellState)
+            when {
+                !shellState.isPreferencesLoaded -> {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .background(NavyAbyss),
+                    )
+                }
+
+                biometricLocked -> {
+                    if (!showSplash) {
+                        BiometricLockGateScreen(
+                            onUnlocked = mainViewModel::onBiometricAuthenticated,
+                        )
+                    } else {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(NavyAbyss),
+                        )
+                    }
+                }
+
+                else -> {
+                    // Only compose Dashboard once first-launch walkthrough is completed,
+                    // preventing any Dashboard flash between Splash and Intro screen.
+                    if (hasCompletedFirstLaunch) {
+                        PhoneShieldScaffold(
+                            shellState = shellState,
+                            onReplayWalkthrough = { showWalkthroughReplay = true },
+                        )
+                    }
+
+                    if (showFirstLaunchWalkthrough) {
+                        PhoneShieldWalkthroughOverlay(
+                            onComplete = {
+                                firstLaunchCompletedLocally = true
+                                showWalkthroughReplay = false
+                                mainViewModel.setWalkthroughCompleted(true)
+                            },
+                        )
+                    } else {
+                        AnimatedVisibility(
+                            visible = showWalkthroughReplay && !showSplash,
+                            enter = fadeIn(animationSpec = tween(durationMillis = 280)),
+                            exit = fadeOut(animationSpec = tween(durationMillis = 220)),
+                        ) {
+                            PhoneShieldWalkthroughOverlay(
+                                onComplete = {
+                                    showWalkthroughReplay = false
+                                    mainViewModel.setWalkthroughCompleted(true)
+                                },
+                            )
+                        }
+                    }
+                }
             }
 
             if (showSplash) {
                 PhoneShieldSplashOverlay(
                     onFinished = { showSplash = false },
+                    isReadyToDismiss = shellState.isPreferencesLoaded,
                 )
             }
         }
@@ -204,6 +270,7 @@ private fun BiometricLockGateScreen(
 fun PhoneShieldScaffold(
     shellState: AppShellState,
     navController: NavHostController = rememberNavController(),
+    onReplayWalkthrough: () -> Unit = {},
     dashboardContent: @Composable (
         onNavigateToHistory: () -> Unit,
         onNavigateToGallery: () -> Unit,
@@ -220,6 +287,11 @@ fun PhoneShieldScaffold(
             },
             onNavigateToScreenTime = {
                 navController.navigate(PhoneShieldRoute.ScreenTimeDetail) {
+                    launchSingleTop = true
+                }
+            },
+            onNavigateToPermissionAudit = {
+                navController.navigate(PhoneShieldRoute.PermissionAudit) {
                     launchSingleTop = true
                 }
             },
@@ -243,9 +315,18 @@ fun PhoneShieldScaffold(
                     launchSingleTop = true
                 }
             },
+            onReplayWalkthrough = onReplayWalkthrough,
         )
     },
-    edrContent: @Composable () -> Unit = { EdrConsoleScreen() },
+    edrContent: @Composable () -> Unit = {
+        EdrConsoleScreen(
+            onOpenPermissionAudit = {
+                navController.navigate(PhoneShieldRoute.PermissionAudit) {
+                    launchSingleTop = true
+                }
+            },
+        )
+    },
     manualContent: @Composable () -> Unit = {
         UserManualScreen(
             onOpenSettings = {
@@ -262,16 +343,19 @@ fun PhoneShieldScaffold(
                     launchSingleTop = true
                 }
             },
+            onReplayWalkthrough = onReplayWalkthrough,
         )
     },
     screenTimeContent: @Composable () -> Unit = { ScreenTimeDetailScreen() },
+    permissionAuditContent: @Composable () -> Unit = { PermissionAuditScreen() },
 ) {
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentDestination = backStackEntry?.destination
     val isEdrDestination = currentDestination?.hasRoute(PhoneShieldRoute.EdrCenter::class) == true
     val isManualDestination = currentDestination?.hasRoute(PhoneShieldRoute.UserManual::class) == true
     val isScreenTimeDestination = currentDestination?.hasRoute(PhoneShieldRoute.ScreenTimeDetail::class) == true
-    val isSubscreen = isEdrDestination || isManualDestination || isScreenTimeDestination
+    val isPermissionAuditDestination = currentDestination?.hasRoute(PhoneShieldRoute.PermissionAudit::class) == true
+    val isSubscreen = isEdrDestination || isManualDestination || isScreenTimeDestination || isPermissionAuditDestination
     val activeTopLevel = TopLevelDestination.entries.firstOrNull { dest ->
         currentDestination?.hasRoute(dest.route::class) == true
     } ?: TopLevelDestination.HOME
@@ -305,6 +389,7 @@ fun PhoneShieldScaffold(
                         isEdrDestination -> "EDR Console"
                         isManualDestination -> "User Manual"
                         isScreenTimeDestination -> "Screen Time Log"
+                        isPermissionAuditDestination -> "Permission Audit"
                         activeTopLevel == TopLevelDestination.HOME -> stringResource(R.string.app_name)
                         else -> stringResource(activeTopLevel.labelRes)
                     },
@@ -312,6 +397,7 @@ fun PhoneShieldScaffold(
                         isEdrDestination -> stringResource(R.string.subtitle_edr)
                         isManualDestination -> stringResource(R.string.subtitle_user_manual)
                         isScreenTimeDestination -> stringResource(R.string.subtitle_screen_time)
+                        isPermissionAuditDestination -> stringResource(R.string.subtitle_permission_audit)
                         else -> stringResource(activeTopLevel.subtitleRes)
                     },
                     hasAlert = hasAlert,
@@ -494,6 +580,9 @@ fun PhoneShieldScaffold(
                         }
                         composable<PhoneShieldRoute.ScreenTimeDetail> {
                             screenTimeContent()
+                        }
+                        composable<PhoneShieldRoute.PermissionAudit> {
+                            permissionAuditContent()
                         }
                     }
                 }

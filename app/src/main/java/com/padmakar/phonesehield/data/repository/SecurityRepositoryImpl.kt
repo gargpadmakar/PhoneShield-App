@@ -152,6 +152,9 @@ class SecurityRepositoryImpl @Inject constructor(
     override fun observeEventsSince(sinceMillis: Long): Flow<List<SecurityEvent>> =
         securityEventDao.observeEventsSince(sinceMillis).map { list -> list.map { it.toDomain() } }
 
+    override fun observeUnlockCountSince(sinceMillis: Long): Flow<Int> =
+        securityEventDao.observeUnlockCountSince(sinceMillis)
+
     override fun observeEventById(eventId: Long): Flow<SecurityEvent?> =
         securityEventDao.observeEventById(eventId).map { it?.toDomain() }
 
@@ -165,7 +168,9 @@ class SecurityRepositoryImpl @Inject constructor(
         intruderPhotoDao.observePhotoById(photoId).map { it?.toDomain() }
 
     override fun observeAppUsageRecords(sinceEpochDay: Long): Flow<List<AppUsageRecord>> =
-        appUsageRecordDao.observeUsageSince(sinceEpochDay).map { list -> list.map { it.toDomain() } }
+        appUsageRecordDao.observeUsageSince(sinceEpochDay).map { list ->
+            list.filterNot { it.packageName == SELF_PACKAGE_NAME }.map { it.toDomain() }
+        }
 
     override fun observeMonitoringConfiguration(): Flow<MonitoringConfiguration> =
         monitoringConfigurationDao.observeConfig().map { it?.toDomain() ?: MonitoringConfiguration() }
@@ -204,8 +209,9 @@ class SecurityRepositoryImpl @Inject constructor(
         bucketDateEpochDay: Long,
     ) = database.withTransaction {
         appUsageRecordDao.deleteBucket(bucketDateEpochDay)
-        if (records.isNotEmpty()) {
-            appUsageRecordDao.upsertRecords(records.map { it.toEntity() })
+        val filtered = records.filterNot { it.packageName == SELF_PACKAGE_NAME }
+        if (filtered.isNotEmpty()) {
+            appUsageRecordDao.upsertRecords(filtered.map { it.toEntity() })
         }
     }
 
@@ -510,4 +516,8 @@ class SecurityRepositoryImpl @Inject constructor(
         val latestSuspicious: SecurityEvent?,
         val latestTimestamp: Long?,
     )
+
+    companion object {
+        const val SELF_PACKAGE_NAME = "com.padmakar.phonesehield"
+    }
 }

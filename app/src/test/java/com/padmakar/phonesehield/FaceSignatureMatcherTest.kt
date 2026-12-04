@@ -1,5 +1,8 @@
 package com.padmakar.phonesehield
 
+import com.padmakar.phonesehield.core.camera.FaceEnrollmentQualityGate
+import com.padmakar.phonesehield.core.camera.FaceEnrollmentQualityResult
+import com.padmakar.phonesehield.core.camera.FaceQualityMetadata
 import com.padmakar.phonesehield.core.camera.FaceSignatureMatcher
 import com.padmakar.phonesehield.core.camera.OwnerFaceProfileCodec
 import com.padmakar.phonesehield.core.camera.OwnerFaceTemplate
@@ -184,5 +187,150 @@ class FaceSignatureMatcherTest {
         )
         assertTrue(strictReject is OwnerVerificationOutcome.StrangerDetected)
         assertEquals(0.85f, (strictReject as OwnerVerificationOutcome.StrangerDetected).thresholdUsed, 0.001f)
+    }
+
+    @Test
+    fun `clahe equalizes strong directional side shadow on same face`() {
+        val enrolledGrid = buildSyntheticFaceGrid()
+        val (luma, edge) = FaceSignatureMatcher.computeVectorsFromLumaGrid(enrolledGrid)
+        val template = OwnerFaceTemplate(
+            id = "owner-clahe",
+            label = "Straight Front",
+            lumaVector = luma,
+            edgeVector = edge,
+            enrolledAtMillis = 2_000L,
+        )
+
+        // Apply harsh left-to-right directional lighting gradient (heavy shadow on left, glare on right)
+        val shadowedGrid = FloatArray(FaceSignatureMatcher.VECTOR_LENGTH) { idx ->
+            val x = idx % FaceSignatureMatcher.GRID_SIZE
+            val shadingFactor = 0.45f + (x.toFloat() / (FaceSignatureMatcher.GRID_SIZE - 1)) * 0.70f
+            val bias = -0.18f + (x.toFloat() / (FaceSignatureMatcher.GRID_SIZE - 1)) * 0.32f
+            (enrolledGrid[idx] * shadingFactor + bias).coerceIn(0.02f, 0.98f)
+        }
+
+        val outcome = FaceSignatureMatcher.matchAgainstTemplates(
+            probeLuma16x16 = shadowedGrid,
+            templates = listOf(template),
+            threshold = FaceSignatureMatcher.DEFAULT_MATCH_THRESHOLD,
+        )
+        assertTrue(outcome is OwnerVerificationOutcome.OwnerMatched)
+        assertEquals(0.65f, FaceSignatureMatcher.DEFAULT_MATCH_THRESHOLD, 0.001f)
+    }
+
+    @Test
+    fun `enrollment quality gate validates face count, 25pct width, 18deg yaw roll, and open eyes`() {
+        val accepted = FaceEnrollmentQualityGate.evaluate(
+            facesDetected = 1,
+            faceBoxWidthPx = 300,
+            frameWidthPx = 1000,
+            yawDegrees = -14f,
+            rollDegrees = 10f,
+            leftEyeOpenProb = 0.92f,
+            rightEyeOpenProb = 0.88f,
+        )
+        assertTrue(accepted is FaceEnrollmentQualityResult.Accepted)
+
+        val tooSmall = FaceEnrollmentQualityGate.evaluate(
+            facesDetected = 1,
+            faceBoxWidthPx = 200,
+            frameWidthPx = 1000,
+            yawDegrees = 0f,
+            rollDegrees = 0f,
+            leftEyeOpenProb = 0.95f,
+            rightEyeOpenProb = 0.95f,
+        )
+        assertTrue(tooSmall is FaceEnrollmentQualityResult.Rejected)
+
+        val turnedTooFar = FaceEnrollmentQualityGate.evaluate(
+            facesDetected = 1,
+            faceBoxWidthPx = 350,
+            frameWidthPx = 1000,
+            yawDegrees = 22f,
+            rollDegrees = 2f,
+            leftEyeOpenProb = 0.95f,
+            rightEyeOpenProb = 0.95f,
+        )
+        assertTrue(turnedTooFar is FaceEnrollmentQualityResult.Rejected)
+
+        val blinking = FaceEnrollmentQualityGate.evaluate(
+            facesDetected = 1,
+            faceBoxWidthPx = 350,
+            frameWidthPx = 1000,
+            yawDegrees = 2f,
+            rollDegrees = 1f,
+            leftEyeOpenProb = 0.35f,
+            rightEyeOpenProb = 0.95f,
+        )
+        assertTrue(blinking is FaceEnrollmentQualityResult.Rejected)
+
+        val multiple = FaceEnrollmentQualityGate.evaluate(
+            facesDetected = 2,
+            faceBoxWidthPx = 350,
+            frameWidthPx = 1000,
+            yawDegrees = 0f,
+            rollDegrees = 0f,
+            leftEyeOpenProb = 0.9f,
+            rightEyeOpenProb = 0.9f,
+        )
+        assertTrue(multiple is FaceEnrollmentQualityResult.Rejected)
+    }
+
+    @Test
+    fun `multi template max pooling picks best matching angle template and burst pools clear frames`() {
+        val straightGrid = buildSyntheticFaceGrid(eyeDrop = 0.25f, nosePeak = 0.85f)
+        val slightLeftGrid = buildDifferentPersonGrid()
+        val (l1, e1) = FaceSignatureMatcher.computeVectorsFromLumaGrid(slightLeftGrid)
+        val (l2, e2) = FaceSignatureMatcher.computeVectorsFromLumaGrid(straightGrid)
+
+        val templates = listOf(
+            OwnerFaceTemplate(
+                id = "angle-front",
+                label = "Front",
+                lumaVector = l1,
+                edgeVector = e1,
+                enrolledAtMillis = 1_000L,
+                qualityMetadata = FaceQualityMetadata(angleStepKey = "front", faceWidthRatio = 0.38f),
+            ),
+            OwnerFaceTemplate(
+                id = "angle-left",
+                label = "Slight Left",
+                lumaVector = l2,
+                edgeVector = e2,
+                enrolledAtMillis = 2_000L,
+                qualityMetadata = FaceQualityMetadata(angleStepKey = "slight_left", faceWidthRatio = 0.36f),
+            ),
+        )
+
+        val outcome = FaceSignatureMatcher.matchAgainstTemplates(
+            probeLuma16x16 = straightGrid,
+            templates = templates,
+        )
+        assertTrue(outcome is OwnerVerificationOutcome.OwnerMatched)
+        assertEquals("angle-left", (outcome as OwnerVerificationOutcome.OwnerMatched).matchedTemplateId)
+
+        // Burst pooling: Frame 1 unclear, Frame 2 blurry stranger, Frame 3 clear owner -> OwnerMatched wins
+        val (pooledMatch, winningPath) = FaceSignatureMatcher.poolBurstVerificationOutcomes(
+            frameOutcomes = listOf(
+                "/tmp/f1.jpg" to OwnerVerificationOutcome.NoClearFaceDetected,
+                "/tmp/f2.jpg" to OwnerVerificationOutcome.StrangerDetected(bestScore = 0.42f, facesDetected = 1, thresholdUsed = 0.65f),
+                "/tmp/f3.jpg" to OwnerVerificationOutcome.OwnerMatched(bestScore = 0.79f, matchedTemplateId = "angle-left", thresholdUsed = 0.65f),
+            ),
+            threshold = 0.65f,
+        )
+        assertTrue(pooledMatch is OwnerVerificationOutcome.OwnerMatched)
+        assertEquals("/tmp/f3.jpg", winningPath)
+
+        // Burst pooling: all frames covered/dark -> NoClearFaceDetected (no false intruder alert)
+        val (pooledDark, darkPath) = FaceSignatureMatcher.poolBurstVerificationOutcomes(
+            frameOutcomes = listOf(
+                "/tmp/d1.jpg" to OwnerVerificationOutcome.NoClearFaceDetected,
+                "/tmp/d2.jpg" to OwnerVerificationOutcome.NoClearFaceDetected,
+                "/tmp/d3.jpg" to OwnerVerificationOutcome.NoClearFaceDetected,
+            ),
+            threshold = 0.65f,
+        )
+        assertTrue(pooledDark is OwnerVerificationOutcome.NoClearFaceDetected)
+        assertEquals(null, darkPath)
     }
 }

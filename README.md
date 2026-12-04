@@ -11,9 +11,9 @@
 
 > **Package:** `com.padmakar.phonesehield` &nbsp;|&nbsp; **Min SDK:** `26` (Android 8.0) &nbsp;|&nbsp; **Target / Compile SDK:** `36` &nbsp;|&nbsp; **Zero Cloud Telemetry** &nbsp;|&nbsp; **[Read the Full User Manual →](USER_MANUAL.md)**
 
-PhoneShield is a native, privacy-first Android **Endpoint Detection & Response (EDR)**, **Behavioral Data Guard (Inbound Rx & Outbound Tx)**, **ML Owner Face Verification**, **Screen Time**, and anti-theft vault platform built with **Kotlin**, **Jetpack Compose (Material 3)**, **Hilt**, **Room v6**, **Preferences DataStore**, **CameraX**, **Google ML Kit Face Detection**, **WorkManager**, **NetworkStatsManager**, **UsageStatsManager**, **DeviceAdminReceiver**, and **BiometricPrompt**.
+PhoneShield is a native, privacy-first Android **Endpoint Detection & Response (EDR)**, **Sensitive Permission Auditor**, **Behavioral Data Guard (Inbound Rx & Outbound Tx)**, **ML Owner Face Verification**, **Interactive Screen Time**, and anti-theft vault platform built with **Kotlin**, **Jetpack Compose (Material 3)**, **Hilt**, **Room v6**, **Preferences DataStore**, **CameraX**, **Google ML Kit Face Detection**, **WorkManager**, **NetworkStatsManager**, **UsageStatsManager**, **DeviceAdminReceiver**, and **BiometricPrompt**.
 
-It features a radial torchlight splash experience, captures supported Android screen and unlock lifecycle broadcasts (`ACTION_USER_PRESENT`), verifies unlock faces locally against enrolled Owner templates using an **ML Kit + HOG + landmark geometry ensemble** at a user-configurable **50%–90% accuracy threshold**, monitors per-app **Inbound (Rx)** and **Outbound (Tx)** traffic across **Foreground / Background / Killed** states over multi-day baselines, logs `DeviceAdminReceiver` callbacks, computes per-day **Screen Time** breakdowns, provides an **Anti-Theft Siren & Torch Strobe**, archives manual and daily auto **Audit Snapshots**, exports forensic CSV & EDR bundles, and ships with a searchable **In-App User Manual**—without remote servers, hidden bypasses, or fabricated events.
+It features a radial torchlight splash reveal followed by an animated **5-slide Interactive Walkthrough** (replayable anytime), captures supported Android screen and unlock lifecycle broadcasts (`ACTION_USER_PRESENT`), verifies unlock faces locally against enrolled Owner templates using an **ML Kit + HOG + landmark geometry ensemble** at a user-configurable **50%–90% accuracy threshold**, monitors per-app **Inbound (Rx)** and **Outbound (Tx)** traffic across **Foreground / Background / Killed** states over multi-day baselines, audits installed apps for **Contacts, Camera, Location, Audio, Video, and SMS** permissions (`Needed` vs. `Optional` vs. `Not Needed`), renders an interactive **Digital Wellbeing-style Screen Time Donut Chart**, logs `DeviceAdminReceiver` callbacks, provides an **Anti-Theft Siren & Torch Strobe**, archives manual and daily auto **Audit Snapshots**, exports forensic CSV & EDR bundles, and ships with a searchable **In-App User Manual**—without remote servers, hidden bypasses, or fabricated events.
 
 ---
 
@@ -79,18 +79,19 @@ It features a radial torchlight splash experience, captures supported Android sc
 
 | **Domain** | Functional Scope | Backing Android / Jetpack Mechanism |
 | :--- | :--- | :--- |
-| **Security Dashboard & Splash** | CRED-style radial torchlight splash reveal, live monitoring status & duration timer, `0–100` Security Posture Audit, KPI tiles, suspicious alert banner, module readiness cards, EDR quick card, recent timeline, and **Today's Screen Time** summary | `PhoneShieldSplashOverlay`, `DashboardViewModel`, `ObserveDashboardOverviewUseCase`, `DashboardScreenTimeCard`, Room `Flow` |
+| **Dashboard, Splash & Walkthrough** | CRED-style radial torchlight splash reveal, animated **5-slide Interactive Walkthrough** on first launch (replayable from User Manual & Settings), live monitoring status & duration timer, `0–100` Security Posture Audit, KPI tiles, suspicious alert banner, module readiness & Permission Audit quick card, and **Today's Screen Time** donut | `PhoneShieldSplashOverlay`, `PhoneShieldWalkthroughOverlay`, `DashboardViewModel`, `ObserveDashboardOverviewUseCase`, `DashboardScreenTimeCard`, Room `Flow` |
 | **Endpoint Detection & Response (EDR)** | Weighted `0–100` EDR Risk Score, Root/Bootloader/ADB/Encryption/Patch audit, Private DNS & VPN network shield, live network/ADB/charger event sensors, paginated launcher-scoped app risk audit with Trust allowlist, and Forensic Bundle export | `EndpointEdrScanner`, `EdrViewModel`, `EdrConsoleScreen`, `PhoneShieldMonitoringService`, `ConnectivityManager` |
+| **Sensitive Permission & Spoof Audit** | Dedicated permission intelligence scanner evaluating launcher-visible apps holding **Contacts, Camera, Location, Audio/Mic, Video/Media, and SMS/Call Log** (`Needed` / `Optional` / `Not Needed`), **Location Spoofing Guard** (`OP_MOCK_LOCATION`, `ACCESS_MOCK_LOCATION`, fake-GPS apps), and timestamped **Permission Change Alerts & Logs** | `SensitivePermissionAnalyzer`, `LocationSpoofingInspector`, `PermissionAuditScanner`, `PermissionMonitorCoordinator`, `PermissionAuditScreen` |
 | **Behavioral Data Guard (Inbound & Outbound)** | Learns multi-day (`3+` days, `6+` samples) per-app **Inbound (Rx / Download)** and **Outbound (Tx / Upload)** baselines across **Foreground**, **Background**, and **Killed/Dormant** states; flags sudden background or killed-state spikes without poisoning clean baselines | `NetworkTelemetryReader`, `NetworkAnomalyAnalyzer`, `NetworkBehaviorMonitorCoordinator`, `NetworkTelemetryWorker`, `DataGuardComponents` |
 | **ML Owner Verification & Unlock Filter** | Suppresses false alerts on owner unlocks (`Ignore Owner Unlocks`); uses **ML Kit Face Detection** (eye-roll alignment + 144-dim HOG + 16×16 luma/edge + 8-dim RBF landmark geometry) against up to `5` biometric-gated Owner templates with a **50%–90% Accuracy Threshold** slider/presets, live **Test Match**, and **This Was Me** self-training | `AndroidOwnerFaceRecognizer`, `FaceSignatureMatcher`, `UnlockMonitoringCoordinator`, `BiometricLockHelper` |
-| **Screen Time & App Breakdown** | Per-day `UsageStatsManager` session computation (`queryEvents` + aggregate fallback), Today's Screen Time share bar, interactive **App Breakdown Window** modal showing which apps consumed screen time, 7-day daily chart, and paginated app leaderboard | `UsageStatsReader`, `ScreenTimeComponents`, `PeriodScreenTimeCard`, `AppUsageRecordEntity` |
+| **Interactive Screen Time Donut & Detail** | Per-day `UsageStatsManager` session computation (`queryEvents` + aggregate fallback), animated **Digital Wellbeing-style Donut Chart** with collision-free perimeter labels, tap-to-inspect slices, real `Unlocks` / `Active Apps` counters, dedicated **Screen Time Log** screen, 7-day bar chart, and paginated leaderboard | `UsageStatsReader`, `DigitalWellbeingDonutChart`, `ScreenTimeComponents`, `ScreenTimeDetailScreen`, `PeriodScreenTimeCard`, `AppUsageRecordEntity` |
 | **Device Event & Anti-Theft Defense** | `SCREEN_ON`, `SCREEN_OFF`, `DEVICE_UNLOCK` (`ACTION_USER_PRESENT` only), `POWER_CONNECTED/DISCONNECTED` (Charger Unplug Guard), **Anti-Theft Siren & Torch Strobe**, and reboot reconciliation with `1200 ms` debounce | `PhoneShieldMonitoringService`, `ScreenAndUnlockReceiver`, `AntiTheftAlarmManager`, `BootCompletedReceiver` |
 | **OS-Compliant Unlock Capture** | Evaluates unlock photo monitoring toggle, explicit consent, front camera hardware (`DEFAULT_FRONT_CAMERA`, rear fallback disabled), `CAMERA` permission, unlocked keyguard, FGS camera eligibility, and cooldown (`15s`–`5m`) | `UnlockMonitoringCoordinator`, `CameraXUnlockPhotoCapturer`, `AndroidUnlockCaptureEnvironment` |
 | **Failed Auth Detection** | Supported failed & succeeded authentication callbacks, consecutive failed attempt tracking, configurable alert threshold (`3` / `5` / `10`) with optional Auto-Siren trigger, and activation/deactivation UI | `PhoneShieldDeviceAdminReceiver` (`watch-login` policy in `device_admin_policies.xml`) |
 | **Consented Intruder Vault** | Paginated unlock & capture grid (`All`, `Photos Captured`, `Photo Unavailable`), manual foreground CameraX capture, app-private image storage, full-screen viewer, **This Was Me** owner enrollment, mark-reviewed, and single/bulk delete | `CameraXCaptureDialog`, `IntruderGalleryScreen`, `EdgeToEdgeFullScreenDialog`, `IntruderImageStorage` |
 | **Activity History & CSV Export** | Full event timeline with incremental scroll/button pagination (`25`/page), real-time search, date-range & event-type filters, sort order, Event Detail inspection, and `FileProvider`-backed **CSV Export** | `ActivityHistoryViewModel`, `ObserveActivityHistoryUseCase`, `ActivityCsvExporter`, `SecurityEventDao` |
-| **Reports, Trends & Audit Snapshots** | Daily (1d), Weekly (7d), and Monthly (30d) Screen Time + Unlock/Failed Auth `Canvas` charts, paginated app usage & archived snapshots, manual **Save Audit Snapshot**, and automatic **Daily Auto Audit** | `ReportsViewModel`, `ObserveReportsUseCase`, `SecurityCharts`, `SecurityReportEntity` |
-| **In-App User Manual & Governance** | Searchable, topic-filtered **User Manual** inside the app (`?` top-bar button & Settings), `BiometricPrompt` gate, Light / Dark Navy / System themes, high-contrast toggle, `7`/`30`/`90`-day retention, and `Compact`/`Medium`/`Expanded` layouts | `UserManualScreen`, `BiometricLockHelper`, `DataRetentionWorker`, `PhoneShieldNavHost` |
+| **Reports, Trends & Audit Snapshots** | Daily (1d), Weekly (7d), and Monthly (30d) Screen Time donut + Unlock/Failed Auth `Canvas` charts, paginated app usage & archived snapshots, manual **Save Audit Snapshot**, and automatic **Daily Auto Audit** | `ReportsViewModel`, `ObserveReportsUseCase`, `SecurityCharts`, `SecurityReportEntity` |
+| **In-App User Manual & Governance** | Searchable, topic-filtered **User Manual** inside the app (`?` top-bar button & Settings) with **Replay Walkthrough**, `BiometricPrompt` gate, Light / Dark Navy / System themes, high-contrast toggle, `7`/`30`/`90`-day retention, and `Compact`/`Medium`/`Expanded` layouts | `UserManualScreen`, `BiometricLockHelper`, `DataRetentionWorker`, `PhoneShieldNavHost` |
 
 ---
 
@@ -386,7 +387,9 @@ app/src/
 │   │       │   │   ├── AndroidOwnerFaceRecognizer.kt     # ML Kit landmark alignment + HOG + geometry extraction
 │   │       │   │   ├── FaceSignatureMatcher.kt           # Weighted ensemble similarity & configurable threshold
 │   │       │   │   └── UnlockPhotoCaptureManager.kt      # UnlockMonitoringCoordinator + CameraX capturer
-│   │       │   ├── edr/EndpointEdrScanner.kt             # Device integrity, Network/DNS, Launcher App Risk Audit
+│   │       │   ├── edr/
+│   │       │   │   ├── EndpointEdrScanner.kt             # Device integrity, Network/DNS, Launcher App Risk Audit
+│   │       │   │   └── SensitivePermissionAnalyzer.kt    # Contacts/Camera/Location/Audio/Video/SMS Need Classifier
 │   │       │   ├── export/ActivityCsvExporter.kt         # FileProvider CSV activity export
 │   │       │   ├── network/
 │   │       │   │   ├── NetworkTelemetryReader.kt         # NetworkStatsManager Rx/Tx + Foreground/Bg/Killed split
@@ -408,13 +411,13 @@ app/src/
 │   │       │   └── repository/{PreferencesRepositoryImpl,SecurityRepositoryImpl}.kt
 │   │       ├── di/{DataStoreModule,DatabaseModule,RepositoryModule}.kt
 │   │       ├── domain/
-│   │       │   ├── model/{EdrModels,NetworkBehaviorModels,SecurityModels}.kt
+│   │       │   ├── model/{EdrModels,NetworkBehaviorModels,PermissionAuditModels,SecurityModels}.kt
 │   │       │   ├── repository/{PreferencesRepository,SecurityRepository}.kt
 │   │       │   └── usecase/{ObserveDashboardOverviewUseCase,SecurityUseCases}.kt
 │   │       ├── receiver/{BootCompletedReceiver,PhoneShieldDeviceAdminReceiver,ScreenAndUnlockReceiver}.kt
 │   │       ├── service/{MonitoringController,PhoneShieldMonitoringService}.kt
 │   │       └── ui/
-│   │           ├── components/                  # Hero cards, ScreenTimeComponents, Canvas charts, Splash, dialogs
+│   │           ├── components/                  # Hero cards, ScreenTimeComponents, Canvas charts, Splash, Walkthrough, dialogs
 │   │           ├── navigation/{MainViewModel,PhoneShieldDestination,PhoneShieldNavHost}.kt
 │   │           ├── screens/
 │   │           │   ├── dashboard/{DashboardScreen,DashboardViewModel}.kt
@@ -422,7 +425,9 @@ app/src/
 │   │           │   ├── history/{ActivityHistoryScreen,ActivityHistoryViewModel}.kt
 │   │           │   ├── gallery/{IntruderGalleryScreen,IntruderGalleryViewModel,CameraXCaptureDialog}.kt
 │   │           │   ├── manual/UserManualScreen.kt
+│   │           │   ├── permissions/{PermissionAuditScreen,PermissionAuditViewModel}.kt
 │   │           │   ├── reports/{ReportsScreen,ReportsViewModel}.kt
+│   │           │   ├── screentime/ScreenTimeDetailScreen.kt
 │   │           │   └── settings/{SettingsScreen,SettingsViewModel}.kt
 │   │           └── theme/{Color,Shape,Theme,Type}.kt
 │   └── res/
@@ -436,7 +441,9 @@ app/src/
     ├── EventMonitoringUnitTest.kt
     ├── FaceSignatureMatcherTest.kt
     ├── NetworkAnomalyAnalyzerTest.kt
+    ├── ScreenTimeDonutGeometryTest.kt
     ├── SecurityRepositoryAndUseCasesTest.kt
+    ├── SensitivePermissionAnalyzerTest.kt
     ├── UnlockMonitoringCoordinatorTest.kt
     ├── ViewModelUnitTest.kt
     └── PhoneShieldRobolectricSuiteTest.kt
@@ -481,8 +488,10 @@ gradle :app:assembleDebug
 # 2. Verify Release Kotlin Compilation & KSP Codegen
 gradle :app:compileReleaseKotlin
 
-# 3. Run Pure-JVM Unit Tests (ML Face Matcher, Data Guard Analyzer, Event Deduplication, Repositories, Use Cases, Unlock Coordinator, ViewModels)
+# 3. Run Pure-JVM Unit Tests (ML Face Matcher, Data Guard Analyzer, Permission Audit, Donut Geometry, Repositories, Use Cases, Unlock Coordinator, ViewModels)
 gradle :app:testDebugUnitTest \
+  --tests "com.padmakar.phonesehield.SensitivePermissionAnalyzerTest" \
+  --tests "com.padmakar.phonesehield.ScreenTimeDonutGeometryTest" \
   --tests "com.padmakar.phonesehield.FaceSignatureMatcherTest" \
   --tests "com.padmakar.phonesehield.UnlockMonitoringCoordinatorTest" \
   --tests "com.padmakar.phonesehield.NetworkAnomalyAnalyzerTest" \
@@ -518,13 +527,15 @@ The repository includes an automated pipeline at [`.github/workflows/android-ci.
 ### Verification Coverage
 
 - **Debug Build, Lint & Release Kotlin Compile**: Verified with `:app:assembleDebug`, `:app:lintDebug`, and `:app:compileReleaseKotlin`. Release builds enable R8 (`isMinifyEnabled = true`, `isShrinkResources = true`) with tailored keep rules in [`app/proguard-rules.pro`](app/proguard-rules.pro) for Kotlinx Serialization, Room, `DeviceAdminReceiver`, `BroadcastReceiver`, ML Kit, and `Service`.
-- **Pure-JVM Unit Test Suites (7 Test Classes)**:
+- **Pure-JVM Unit Test Suites (9 Test Classes)**:
+  - `SensitivePermissionAnalyzerTest`: word-boundary package/title classification across app categories, Needed vs. Optional vs. Not Needed verdicts for Contacts, Camera, Location, Audio, Video, and SMS/Call Log, plus allowlist handling.
+  - `ScreenTimeDonutGeometryTest`: Digital Wellbeing donut segment capping (`Other` aggregation), perimeter radial angle sweeps, tap hit-testing, and `hr, min` formatting.
   - `FaceSignatureMatcherTest`: luma/edge invariance, horizontal front-camera mirroring, ML ensemble 24×24 HOG + 8-dim landmark geometry scoring, and strict vs. relaxed threshold verification.
   - `UnlockMonitoringCoordinatorTest`: consent/toggle gating, clean owner silent unlock, ML matched-owner temp deletion vs. stranger alert, custom ML accuracy threshold propagation, failed-auth window trigger, missing front camera / denied permission checks, and cooldown handling.
   - `NetworkAnomalyAnalyzerTest`: multi-day (`3` days / `6` samples) baseline calibration, Killed & Background **Outbound (Tx)**, **Inbound (Rx)**, and **Combined** anomaly detection, Welford non-poisoning on spikes, allowlist suppression, and overlapping-window deduplication.
   - `SecurityRepositoryAndUseCasesTest`: transactional photo/event recording, unlock filtering, retention purge, per-day Screen Time & period reporting, and full wipe.
   - `EdrScoringAndModelUnitTest` & `EventMonitoringUnitTest`: EDR posture scoring, event dispatch, and duplicate suppression within the debounce window.
-  - `ViewModelUnitTest`: pagination across Activity History (`25`/page), Intruder Vault (`12`/page), EDR Findings (`10`/page), Data Guard (`20`/page), Reports, and `ownerMatchThresholdPercent` persistence.
+  - `ViewModelUnitTest`: pagination across Activity History (`25`/page), Intruder Vault (`12`/page), EDR Findings (`10`/page), Data Guard (`20`/page), Reports, `ownerMatchThresholdPercent`, and `hasCompletedWalkthrough` persistence.
 - **Robolectric & Hardware Suites**: `PhoneShieldRobolectricSuiteTest` (including `MIGRATION_1_2` .. `MIGRATION_5_6`) and `ExampleRobolectricTest` compile cleanly (`:app:compileDebugUnitTestKotlin`); CI runners execute the full Robolectric DB/UI suite while physical devices validate CameraX, ML Kit live frames, `NetworkStatsManager`, `DeviceAdminReceiver`, `UsageStatsManager`, and `BiometricPrompt`.
 
 ---

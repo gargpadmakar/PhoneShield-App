@@ -38,7 +38,9 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -68,6 +70,7 @@ fun DashboardScreen(
     onNavigateToReports: () -> Unit,
     onNavigateToEdr: () -> Unit = {},
     onNavigateToScreenTime: () -> Unit = {},
+    onNavigateToPermissionAudit: () -> Unit = {},
     modifier: Modifier = Modifier,
     viewModel: DashboardViewModel = hiltViewModel(),
 ) {
@@ -76,8 +79,13 @@ fun DashboardScreen(
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val securityColors = LocalSecurityColors.current
 
+    var skipInitialResume by remember { mutableStateOf(true) }
     LifecycleResumeEffect(Unit) {
-        viewModel.refreshPermissionsAndUsage()
+        if (skipInitialResume) {
+            skipInitialResume = false
+        } else {
+            viewModel.refreshPermissionsAndUsage()
+        }
         onPauseOrDispose { }
     }
 
@@ -279,6 +287,13 @@ fun DashboardScreen(
                         )
                     }
 
+                    item(key = "permission_audit_quick_card") {
+                        PermissionAuditQuickCard(
+                            summary = state.permissionAuditSummary,
+                            onOpenPermissionAudit = onNavigateToPermissionAudit,
+                        )
+                    }
+
                     item(key = "last_suspicious_card") {
                         val lastSuspicious = summary.lastSuspiciousEvent
                         Card(
@@ -438,8 +453,8 @@ fun DashboardScreen(
                             DashboardScreenTimeCard(
                                 totalScreenTimeMillis = overview.todayScreenTimeMillis,
                                 trackedAppsCount = overview.trackedAppsTodayCount,
-                                unlockCount = summary.unlockCount,
-                                topApps = overview.topAppUsage,
+                                unlockCount = maxOf(overview.todayUnlockCount, state.osTodayUnlockCount),
+                                topApps = overview.allTodayAppUsage.ifEmpty { overview.topAppUsage },
                                 onClick = onNavigateToScreenTime,
                             )
                         }
@@ -468,8 +483,8 @@ fun DashboardScreen(
                             DashboardScreenTimeCard(
                                 totalScreenTimeMillis = overview.todayScreenTimeMillis,
                                 trackedAppsCount = overview.trackedAppsTodayCount,
-                                unlockCount = summary.unlockCount,
-                                topApps = overview.topAppUsage,
+                                unlockCount = maxOf(overview.todayUnlockCount, state.osTodayUnlockCount),
+                                topApps = overview.allTodayAppUsage.ifEmpty { overview.topAppUsage },
                                 onClick = onNavigateToScreenTime,
                             )
                         }

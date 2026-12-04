@@ -40,6 +40,9 @@ sealed interface PhoneShieldRoute {
 
     @Serializable
     data object ScreenTimeDetail : PhoneShieldRoute
+
+    @Serializable
+    data object PermissionAudit : PhoneShieldRoute
 }
 
 enum class TopLevelDestination(

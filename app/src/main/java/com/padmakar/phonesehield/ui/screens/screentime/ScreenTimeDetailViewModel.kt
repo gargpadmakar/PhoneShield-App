@@ -6,10 +6,12 @@ import com.padmakar.phonesehield.core.security.PermissionStatusChecker
 import com.padmakar.phonesehield.core.usage.UsageStatsReader
 import com.padmakar.phonesehield.domain.model.AppUsageRecord
 import com.padmakar.phonesehield.domain.model.AppUsageSessionLog
+import com.padmakar.phonesehield.domain.model.EventType
 import com.padmakar.phonesehield.domain.model.ReportPeriod
 import com.padmakar.phonesehield.domain.repository.SecurityRepository
 import dagger.hilt.android.lifecycle.HiltViewModel
 import java.time.Instant
+import java.time.LocalDate
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
 import java.util.Locale
@@ -18,6 +20,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -43,6 +46,7 @@ data class ScreenTimeDetailUiState(
     val selectedAppFilterName: String? = null,
     val totalScreenTimeMillis: Long = 0L,
     val totalOpensCount: Int = 0,
+    val unlockCount: Int = 0,
     val appBreakdowns: List<AppScreenTimeBreakdownItem> = emptyList(),
     val sessionLogs: List<AppUsageSessionLog> = emptyList(),
     val appsLimit: Int = ScreenTimeDetailViewModel.APPS_PAGE_SIZE,
@@ -65,7 +69,14 @@ class ScreenTimeDetailViewModel @Inject constructor(
 
     fun refresh(period: ReportPeriod = _uiState.value.selectedPeriod) {
         viewModelScope.launch {
-            _uiState.update { it.copy(isLoading = true, selectedPeriod = period) }
+            val shouldShowLoading = _uiState.value.appBreakdowns.isEmpty() ||
+                _uiState.value.selectedPeriod != period
+            _uiState.update {
+                it.copy(
+                    isLoading = shouldShowLoading,
+                    selectedPeriod = period,
+                )
+            }
             val hasAccess = permissionChecker.getSnapshot().hasUsageAccess
             if (!hasAccess) {
                 _uiState.update {
@@ -81,16 +92,27 @@ class ScreenTimeDetailViewModel @Inject constructor(
                 return@launch
             }
 
-            val snapshot = withContext(Dispatchers.IO) {
+            val zone = ZoneId.systemDefault()
+            val sinceMillis = LocalDate.now(zone)
+                .minusDays((period.days - 1).toLong())
+                .atStartOfDay(zone)
+                .toInstant()
+                .toEpochMilli()
+
+            val (snapshot, roomUnlocksInPeriod) = withContext(Dispatchers.IO) {
                 val detailed = usageStatsReader.readDetailedUsageSnapshot(daysBack = period.days)
                 detailed.recordsByDay.forEach { (epochDay, dayRecords) ->
                     securityRepository.syncAppUsageRecords(dayRecords, epochDay)
                 }
-                detailed
+                val periodEvents = securityRepository.observeEventsSince(sinceMillis).first()
+                val unlocks = periodEvents.count { it.eventType == EventType.DEVICE_UNLOCK }
+                detailed to unlocks
             }
+            val unlocksInPeriod = maxOf(roomUnlocksInPeriod, snapshot.osUnlockCount)
 
             val aggregatedApps = snapshot.recordsByDay.values
                 .flatten()
+                .filterNot { it.packageName == SELF_PACKAGE_NAME }
                 .groupBy { it.packageName }
                 .map { (_, records) ->
                     val latest = records.maxByOrNull { it.lastTimeUsedMillis } ?: records.first()
@@ -101,8 +123,9 @@ class ScreenTimeDetailViewModel @Inject constructor(
             val totalMillis = aggregatedApps.sumOf { it.usageDurationMillis }
             val safeTotal = totalMillis.coerceAtLeast(1L)
             val breakdowns = aggregatedApps.map { record ->
-                val opens = snapshot.launchCountsByPackage[record.packageName]
-                    ?: snapshot.sessions.count { it.packageName == record.packageName }
+                val sessionCountForApp = snapshot.sessions.count { it.packageName == record.packageName }
+                val opens = (snapshot.launchCountsByPackage[record.packageName] ?: sessionCountForApp)
+                    .coerceAtLeast(if (sessionCountForApp > 0) 1 else 0)
                 val pct = ((record.usageDurationMillis * 100f) / safeTotal).toInt().coerceIn(0, 100)
                 AppScreenTimeBreakdownItem(
                     record = record,
@@ -118,6 +141,7 @@ class ScreenTimeDetailViewModel @Inject constructor(
                     hasUsageAccess = true,
                     totalScreenTimeMillis = totalMillis,
                     totalOpensCount = totalOpens,
+                    unlockCount = unlocksInPeriod,
                     appBreakdowns = breakdowns,
                     sessionLogs = snapshot.sessions,
                 )
@@ -223,5 +247,6 @@ class ScreenTimeDetailViewModel @Inject constructor(
     companion object {
         const val APPS_PAGE_SIZE = 20
         const val SESSIONS_PAGE_SIZE = 30
+        const val SELF_PACKAGE_NAME = "com.padmakar.phonesehield"
     }
 }

@@ -16,6 +16,7 @@ import com.padmakar.phonesehield.domain.model.SecuritySummary
 import com.padmakar.phonesehield.domain.repository.PreferencesRepository
 import com.padmakar.phonesehield.domain.repository.SecurityRepository
 import java.time.LocalDate
+import java.time.ZoneId
 import javax.inject.Inject
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.combine
@@ -35,6 +36,8 @@ data class DashboardOverview(
     val postureAudit: SecurityPostureAudit = SecurityPostureAudit(),
     val todayScreenTimeMillis: Long = 0L,
     val trackedAppsTodayCount: Int = 0,
+    val todayUnlockCount: Int = 0,
+    val allTodayAppUsage: List<AppUsageRecord> = emptyList(),
     val networkGuardSummary: NetworkGuardSummary = NetworkGuardSummary(),
 )
 
@@ -46,13 +49,17 @@ class ObserveDashboardOverviewUseCase @Inject constructor(
         permissionsFlow: Flow<PermissionReadinessSnapshot>,
         isCameraFgsActiveFlow: Flow<Boolean> = flowOf(false),
     ): Flow<DashboardOverview> {
-        val todayEpochDay = LocalDate.now().toEpochDay()
+        val zone = ZoneId.systemDefault()
+        val today = LocalDate.now(zone)
+        val todayEpochDay = today.toEpochDay()
+        val todayStartMillis = today.atStartOfDay(zone).toInstant().toEpochMilli()
         val coreFlow = combine(
             securityRepository.observeSecuritySummary(),
             securityRepository.observeMonitoringConfiguration(),
             securityRepository.observeRecentEvents(limit = 6),
-        ) { summary, config, recentEvents ->
-            Triple(summary, config, recentEvents)
+            securityRepository.observeUnlockCountSince(todayStartMillis),
+        ) { summary, config, recentEvents, todayUnlocks ->
+            CoreSnapshot(summary, config, recentEvents, todayUnlocks)
         }
 
         val networkGuardFlow = securityRepository.observeNetworkGuardSummary(
@@ -70,10 +77,11 @@ class ObserveDashboardOverviewUseCase @Inject constructor(
         }
 
         return combine(coreFlow, auxFlow) { core, aux ->
-            val summary = core.first
-            val config = core.second
-            val recentEvents = core.third
-            val allUsageToday = aux.usage
+            val summary = core.summary
+            val config = core.config
+            val recentEvents = core.recentEvents
+            val todayUnlockCount = core.todayUnlocks
+            val allUsageToday = aux.usage.filterNot { it.packageName == "com.padmakar.phonesehield" }
             val todayScreenTimeMillis = allUsageToday.sumOf { it.usageDurationMillis }
             val trackedAppsTodayCount = allUsageToday.size
             val usage = allUsageToday.take(4)
@@ -308,10 +316,19 @@ class ObserveDashboardOverviewUseCase @Inject constructor(
                 ),
                 todayScreenTimeMillis = todayScreenTimeMillis,
                 trackedAppsTodayCount = trackedAppsTodayCount,
+                todayUnlockCount = todayUnlockCount,
+                allTodayAppUsage = allUsageToday,
                 networkGuardSummary = aux.networkGuard,
             )
         }
     }
+
+    private data class CoreSnapshot(
+        val summary: SecuritySummary,
+        val config: MonitoringConfiguration,
+        val recentEvents: List<SecurityEvent>,
+        val todayUnlocks: Int,
+    )
 
     private data class AuxSnapshot(
         val usage: List<AppUsageRecord>,

@@ -133,7 +133,8 @@ class ObserveReportsUseCase @Inject constructor(
                 )
             }
 
-            val aggregatedUsage = data.third
+            val filteredUsage = data.third.filterNot { it.packageName == "com.padmakar.phonesehield" }
+            val aggregatedUsage = filteredUsage
                 .groupBy { it.packageName }
                 .map { (pkg, records) ->
                     val latest = records.maxByOrNull { it.lastTimeUsedMillis } ?: records.first()
@@ -143,7 +144,7 @@ class ObserveReportsUseCase @Inject constructor(
                 }
                 .sortedByDescending { it.usageDurationMillis }
 
-            val usageByDay = data.third.groupBy { it.bucketDateEpochDay }
+            val usageByDay = filteredUsage.groupBy { it.bucketDateEpochDay }
             val dailyScreenTime = (0 until bucketDays).map { offset ->
                 val date = trendStart.plusDays(offset.toLong())
                 val dayRecords = usageByDay[date.toEpochDay()].orEmpty()

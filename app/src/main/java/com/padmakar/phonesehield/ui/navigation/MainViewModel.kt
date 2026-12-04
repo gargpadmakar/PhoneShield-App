@@ -13,16 +13,18 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.launch
 
 data class AppShellState(
     val preferences: SecurityPreferences = SecurityPreferences(),
     val summary: SecuritySummary = SecuritySummary(),
     val isBiometricUnlocked: Boolean = false,
+    val isPreferencesLoaded: Boolean = false,
 )
 
 @HiltViewModel
 class MainViewModel @Inject constructor(
-    preferencesRepository: PreferencesRepository,
+    private val preferencesRepository: PreferencesRepository,
     securityRepository: SecurityRepository,
 ) : ViewModel() {
 
@@ -37,6 +39,7 @@ class MainViewModel @Inject constructor(
             preferences = prefs,
             summary = summary,
             isBiometricUnlocked = !prefs.biometricLockEnabled || unlocked,
+            isPreferencesLoaded = true,
         )
     }.stateIn(
         scope = viewModelScope,
@@ -51,6 +54,12 @@ class MainViewModel @Inject constructor(
     fun onAppBackgroundedIfLocked() {
         if (shellState.value.preferences.biometricLockEnabled) {
             isBiometricUnlocked.value = false
+        }
+    }
+
+    fun setWalkthroughCompleted(completed: Boolean = true) {
+        viewModelScope.launch {
+            preferencesRepository.setHasCompletedWalkthrough(completed)
         }
     }
 }

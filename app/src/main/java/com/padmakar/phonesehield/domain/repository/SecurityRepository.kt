@@ -56,6 +56,11 @@ interface SecurityRepository {
 
     fun observeEventsSince(sinceMillis: Long): Flow<List<SecurityEvent>>
 
+    fun observeUnlockCountSince(sinceMillis: Long): Flow<Int> =
+        observeEventsSince(sinceMillis).map { events ->
+            events.count { it.eventType == EventType.DEVICE_UNLOCK }
+        }
+
     fun observeEventById(eventId: Long): Flow<SecurityEvent?>
 
     fun observeIntruderPhotos(): Flow<List<IntruderPhoto>>

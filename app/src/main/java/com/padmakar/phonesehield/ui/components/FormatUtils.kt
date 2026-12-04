@@ -40,3 +40,18 @@ fun formatUsageDuration(durationMillis: Long): String {
         else -> "0m"
     }
 }
+
+fun formatWellbeingDuration(durationMillis: Long): String {
+    val safeMillis = durationMillis.coerceAtLeast(0L)
+    val totalMinutes = safeMillis / 60_000L
+    val hours = totalMinutes / 60L
+    val minutes = totalMinutes % 60L
+    return when {
+        hours > 0L && minutes > 0L -> "$hours hr, $minutes min"
+        hours > 0L -> "$hours hr"
+        totalMinutes > 0L -> "$minutes min"
+        safeMillis > 0L -> "< 1 min"
+        else -> "0 min"
+    }
+}
+

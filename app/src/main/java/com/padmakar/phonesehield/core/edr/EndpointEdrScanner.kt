@@ -18,6 +18,7 @@ import com.padmakar.phonesehield.domain.model.EdrFindingCategory
 import com.padmakar.phonesehield.domain.model.EdrRemediationTarget
 import com.padmakar.phonesehield.domain.model.EdrSweepReport
 import com.padmakar.phonesehield.domain.model.InstalledAppRiskItem
+import com.padmakar.phonesehield.domain.model.LocationSpoofingRiskLevel
 import com.padmakar.phonesehield.domain.model.NetworkPostureSnapshot
 import com.padmakar.phonesehield.domain.model.SecurityEvent
 import com.padmakar.phonesehield.domain.model.ThreatSeverity
@@ -38,6 +39,7 @@ class EndpointEdrScanner @Inject constructor(
         val integrity = inspectDeviceIntegrity()
         val network = inspectNetworkPosture()
         val appRisks = scanInstalledLauncherApps(trustedPackages)
+        val spoofReport = LocationSpoofingInspector.inspect(context)
 
         val findings = buildList {
             if (integrity.hasRootIndicators || integrity.isTestKeysBuild) {
@@ -236,6 +238,57 @@ class EndpointEdrScanner @Inject constructor(
                         remediationTarget = EdrRemediationTarget.APP_DETAILS,
                         remediationLabel = "Inspect ${topApp.appName}",
                         targetPackage = topApp.packageName,
+                    )
+                )
+            }
+
+            if (spoofReport.riskLevel == LocationSpoofingRiskLevel.ACTIVE) {
+                val activeApp = spoofReport.flaggedApps.firstOrNull { it.isActiveMockLocationOp }
+                    ?: spoofReport.flaggedApps.firstOrNull()
+                add(
+                    EdrFinding(
+                        id = "location_spoofing",
+                        title = "Active Location Spoofing Detected",
+                        detail = if (activeApp != null) {
+                            "${activeApp.appName} (${activeApp.packageName}) is actively allowed for mock GPS injection."
+                        } else {
+                            "Legacy Android Mock Location setting is enabled on this device."
+                        },
+                        category = EdrFindingCategory.APP_RISK,
+                        severity = ThreatSeverity.CRITICAL,
+                        isActiveThreat = true,
+                        recommendation = "Open Developer Options -> Select mock location app and choose Nothing, or uninstall the spoofing app.",
+                        remediationTarget = EdrRemediationTarget.DEVELOPER_SETTINGS,
+                        remediationLabel = "Mock Location",
+                        targetPackage = activeApp?.packageName,
+                    )
+                )
+            } else if (spoofReport.flaggedApps.isNotEmpty()) {
+                val topSpoofer = spoofReport.flaggedApps.first()
+                add(
+                    EdrFinding(
+                        id = "location_spoofing",
+                        title = "${spoofReport.flaggedApps.size} Location Spoofing App(s) Found",
+                        detail = "${topSpoofer.appName} (${topSpoofer.packageName}): ${topSpoofer.reason}",
+                        category = EdrFindingCategory.APP_RISK,
+                        severity = ThreatSeverity.HIGH,
+                        isActiveThreat = true,
+                        recommendation = "Review or uninstall fake-GPS apps declaring ACCESS_MOCK_LOCATION.",
+                        remediationTarget = EdrRemediationTarget.APP_DETAILS,
+                        remediationLabel = "Inspect ${topSpoofer.appName}",
+                        targetPackage = topSpoofer.packageName,
+                    )
+                )
+            } else {
+                add(
+                    EdrFinding(
+                        id = "location_spoofing",
+                        title = "No Location Spoofing Apps Detected",
+                        detail = "Checked launcher apps for ACCESS_MOCK_LOCATION, mock-GPS utilities, and active Android OP_MOCK_LOCATION.",
+                        category = EdrFindingCategory.APP_RISK,
+                        severity = ThreatSeverity.INFO,
+                        isActiveThreat = false,
+                        recommendation = "Keep Mock Location app set to Nothing in Developer Options.",
                     )
                 )
             }

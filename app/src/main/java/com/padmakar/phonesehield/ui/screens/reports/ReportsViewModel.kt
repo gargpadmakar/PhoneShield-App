@@ -45,6 +45,7 @@ data class ReportsUiState(
     val usageLimit: Int = ReportsViewModel.USAGE_PAGE_SIZE,
     val snapshotsLimit: Int = ReportsViewModel.SNAPSHOTS_PAGE_SIZE,
     val hasUsageAccess: Boolean = false,
+    val osUnlockCount: Int = 0,
     val isSaving: Boolean = false,
     val isLoading: Boolean = true,
     val selectedSnapshot: SecurityReportSnapshot? = null,
@@ -76,6 +77,7 @@ class ReportsViewModel @Inject constructor(
 
     private val selectedPeriod = MutableStateFlow(ReportPeriod.DAILY)
     private val hasUsageAccess = MutableStateFlow(permissionChecker.getSnapshot().hasUsageAccess)
+    private val osUnlockCountFlow = MutableStateFlow(0)
     private val isSaving = MutableStateFlow(false)
     private val selectedSnapshot = MutableStateFlow<SecurityReportSnapshot?>(null)
     private val statusMessage = MutableStateFlow<String?>(null)
@@ -83,13 +85,13 @@ class ReportsViewModel @Inject constructor(
     private val snapshotsLimitFlow = MutableStateFlow(SNAPSHOTS_PAGE_SIZE)
 
     private val limitsAndFlagsFlow = combine(
-        hasUsageAccess,
+        combine(hasUsageAccess, osUnlockCountFlow) { usageGranted, osUnlocks -> usageGranted to osUnlocks },
         isSaving,
         selectedSnapshot,
         statusMessage,
         combine(usageLimitFlow, snapshotsLimitFlow) { uLimit, sLimit -> uLimit to sLimit },
-    ) { usageGranted, saving, selected, message, limits ->
-        ReportsUiControls(usageGranted, saving, selected, message, limits.first, limits.second)
+    ) { usageMeta, saving, selected, message, limits ->
+        ReportsUiControls(usageMeta.first, usageMeta.second, saving, selected, message, limits.first, limits.second)
     }
 
     val uiState: StateFlow<ReportsUiState> = selectedPeriod.flatMapLatest { period ->
@@ -103,6 +105,7 @@ class ReportsViewModel @Inject constructor(
                 usageLimit = controls.usageLimit,
                 snapshotsLimit = controls.snapshotsLimit,
                 hasUsageAccess = controls.hasUsageAccess,
+                osUnlockCount = controls.osUnlockCount,
                 isSaving = controls.isSaving,
                 isLoading = false,
                 selectedSnapshot = controls.selectedSnapshot,
@@ -147,10 +150,11 @@ class ReportsViewModel @Inject constructor(
         if (granted) {
             val days = selectedPeriod.value.days.coerceAtMost(7)
             viewModelScope.launch {
-                val byDay = withContext(Dispatchers.IO) {
-                    usageStatsReader.readUsageRecordsByDay(daysBack = days)
+                val detailed = withContext(Dispatchers.IO) {
+                    usageStatsReader.readDetailedUsageSnapshot(daysBack = days)
                 }
-                byDay.forEach { (epochDay, records) ->
+                osUnlockCountFlow.value = detailed.osUnlockCount
+                detailed.recordsByDay.forEach { (epochDay, records) ->
                     securityRepository.syncAppUsageRecords(
                         records = records,
                         bucketDateEpochDay = epochDay,
@@ -240,6 +244,7 @@ class ReportsViewModel @Inject constructor(
 
     private data class ReportsUiControls(
         val hasUsageAccess: Boolean,
+        val osUnlockCount: Int,
         val isSaving: Boolean,
         val selectedSnapshot: SecurityReportSnapshot?,
         val statusMessage: String?,

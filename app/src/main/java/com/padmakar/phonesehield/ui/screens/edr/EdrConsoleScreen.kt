@@ -67,6 +67,7 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 @Composable
 fun EdrConsoleScreen(
     modifier: Modifier = Modifier,
+    onOpenPermissionAudit: () -> Unit = {},
     viewModel: EdrViewModel = hiltViewModel(),
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
@@ -519,6 +520,17 @@ fun EdrConsoleScreen(
                     }
 
                     EdrConsoleTab.APP_RISK -> {
+                        item(key = "edr_app_permission_audit_shortcut") {
+                            OutlinedButton(
+                                onClick = onOpenPermissionAudit,
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("edr_open_permission_audit_button"),
+                            ) {
+                                Text("Audit Sensitive Permissions (Contacts, Camera, Location, Audio, Video)")
+                            }
+                        }
+
                         item(key = "edr_app_filters") {
                             Row(
                                 modifier = Modifier

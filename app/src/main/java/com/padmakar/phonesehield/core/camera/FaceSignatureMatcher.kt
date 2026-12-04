@@ -5,10 +5,131 @@ import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.exp
 import kotlin.math.hypot
+import kotlin.math.roundToInt
 import kotlin.math.sqrt
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+
+@Serializable
+data class FaceQualityMetadata(
+    val angleStepKey: String = "",
+    val angleGuideTitle: String = "",
+    val faceWidthRatio: Float = 0f,
+    val yawDegrees: Float = 0f,
+    val rollDegrees: Float = 0f,
+    val leftEyeOpenProb: Float = 1f,
+    val rightEyeOpenProb: Float = 1f,
+    val illuminationMean: Float = 0.5f,
+    val illuminationContrast: Float = 0.2f,
+)
+
+enum class OwnerEnrollmentStep(
+    val key: String,
+    val shortTitle: String,
+    val badgeLabel: String,
+    val instruction: String,
+) {
+    STRAIGHT_FRONT(
+        key = "front",
+        shortTitle = "Straight Front",
+        badgeLabel = "Step 1/5 • Straight Front",
+        instruction = "Look straight at the front camera in clear, even light with both eyes open (face >= 25% width).",
+    ),
+    SLIGHT_LEFT(
+        key = "slight_left",
+        shortTitle = "Slight Left",
+        badgeLabel = "Step 2/5 • Slight Left",
+        instruction = "Turn your head slightly left (~10–15°, within ±18°) while keeping both eyes clearly open.",
+    ),
+    SLIGHT_RIGHT(
+        key = "slight_right",
+        shortTitle = "Slight Right",
+        badgeLabel = "Step 3/5 • Slight Right",
+        instruction = "Turn your head slightly right (~10–15°, within ±18°) while keeping both eyes clearly open.",
+    ),
+    DIFFERENT_LIGHTING(
+        key = "diff_lighting",
+        shortTitle = "Alt Lighting",
+        badgeLabel = "Step 4/5 • Different Light",
+        instruction = "Move to warmer, dimmer, or side lighting so unlocks stay reliable indoors and outdoors.",
+    ),
+    NATURAL_EXPRESSION(
+        key = "expression",
+        shortTitle = "Expression",
+        badgeLabel = "Step 5/5 • Expression",
+        instruction = "Capture a natural relaxed smile or neutral expression facing forward with both eyes open.",
+    ),
+}
+
+sealed interface FaceEnrollmentQualityResult {
+    data class Accepted(
+        val faceWidthRatio: Float,
+        val yawDegrees: Float,
+        val rollDegrees: Float,
+        val leftEyeOpenProb: Float,
+        val rightEyeOpenProb: Float,
+    ) : FaceEnrollmentQualityResult
+
+    data class Rejected(val reason: String) : FaceEnrollmentQualityResult
+}
+
+object FaceEnrollmentQualityGate {
+    const val MIN_FACE_WIDTH_RATIO = 0.25f
+    const val MAX_HEAD_YAW_DEGREES = 18f
+    const val MAX_HEAD_ROLL_DEGREES = 18f
+    const val MIN_EYE_OPEN_PROBABILITY = 0.6f
+
+    fun evaluate(
+        facesDetected: Int,
+        faceBoxWidthPx: Int,
+        frameWidthPx: Int,
+        yawDegrees: Float,
+        rollDegrees: Float,
+        leftEyeOpenProb: Float?,
+        rightEyeOpenProb: Float?,
+    ): FaceEnrollmentQualityResult {
+        if (facesDetected <= 0) {
+            return FaceEnrollmentQualityResult.Rejected("No clear face detected in frame.")
+        }
+        if (facesDetected > 1) {
+            return FaceEnrollmentQualityResult.Rejected("$facesDetected faces detected. Ensure only the owner is in frame.")
+        }
+        if (frameWidthPx <= 0 || faceBoxWidthPx <= 0) {
+            return FaceEnrollmentQualityResult.Rejected("Invalid camera frame dimensions.")
+        }
+
+        val widthRatio = faceBoxWidthPx.toFloat() / frameWidthPx.toFloat()
+        if (widthRatio < MIN_FACE_WIDTH_RATIO) {
+            val pct = (widthRatio * 100f).roundToInt()
+            return FaceEnrollmentQualityResult.Rejected(
+                "Move closer to the camera so your face fills at least 25% of frame width (currently $pct%)."
+            )
+        }
+
+        if (abs(yawDegrees) > MAX_HEAD_YAW_DEGREES || abs(rollDegrees) > MAX_HEAD_ROLL_DEGREES) {
+            return FaceEnrollmentQualityResult.Rejected(
+                "Keep head yaw and tilt within ±18° (yaw ${yawDegrees.roundToInt()}°, roll ${rollDegrees.roundToInt()}°)."
+            )
+        }
+
+        val leftOpen = leftEyeOpenProb ?: -1f
+        val rightOpen = rightEyeOpenProb ?: -1f
+        if (leftOpen <= MIN_EYE_OPEN_PROBABILITY || rightOpen <= MIN_EYE_OPEN_PROBABILITY) {
+            return FaceEnrollmentQualityResult.Rejected(
+                "Both eyes must be clearly open (>60%) during enrollment — avoid blinking or sunglasses."
+            )
+        }
+
+        return FaceEnrollmentQualityResult.Accepted(
+            faceWidthRatio = widthRatio,
+            yawDegrees = yawDegrees,
+            rollDegrees = rollDegrees,
+            leftEyeOpenProb = leftOpen,
+            rightEyeOpenProb = rightOpen,
+        )
+    }
+}
 
 @Serializable
 data class OwnerFaceTemplate(
@@ -20,9 +141,10 @@ data class OwnerFaceTemplate(
     val geometryVector: List<Float> = emptyList(),
     val detectorEngine: String = ENGINE_ML_KIT,
     val enrolledAtMillis: Long,
+    val qualityMetadata: FaceQualityMetadata? = null,
 ) {
     companion object {
-        const val ENGINE_ML_KIT = "ML_KIT_ENSEMBLE"
+        const val ENGINE_ML_KIT = "ML_KIT_EYE_ALIGNED_CLAHE"
         const val ENGINE_LEGACY = "LEGACY_GRID"
     }
 }
@@ -79,6 +201,7 @@ sealed interface OwnerFaceExtractionResult {
     data class Success(val template: OwnerFaceTemplate) : OwnerFaceExtractionResult
     data object NoFaceDetected : OwnerFaceExtractionResult
     data class MultipleFacesDetected(val count: Int) : OwnerFaceExtractionResult
+    data class QualityGateFailed(val reason: String) : OwnerFaceExtractionResult
     data class Error(val reason: String) : OwnerFaceExtractionResult
 }
 
@@ -93,6 +216,8 @@ interface OwnerFaceVerifier {
         filePath: String,
         label: String,
         nowMillis: Long = System.currentTimeMillis(),
+        stepKey: String = "",
+        stepTitle: String = "",
     ): OwnerFaceExtractionResult
 }
 
@@ -118,23 +243,136 @@ object FaceSignatureMatcher {
     const val MAX_MATCH_THRESHOLD_PERCENT = 90
     const val DEFAULT_MATCH_THRESHOLD = DEFAULT_MATCH_THRESHOLD_PERCENT / 100f
 
+    /**
+     * Contrast-Limited Adaptive Histogram Equalization (CLAHE) with bilinear tile interpolation
+     * on normalized [0f..1f] luminance grids. Eliminates directional shadows and uneven room lighting
+     * while clipping flat regions to prevent noise amplification.
+     */
+    fun applyClahe(
+        lumaGrid: FloatArray,
+        width: Int,
+        height: Int = width,
+        tilesX: Int = 4,
+        tilesY: Int = 4,
+        clipLimitFactor: Float = 2.2f,
+        bins: Int = 64,
+    ): FloatArray {
+        require(lumaGrid.size == width * height) {
+            "Expected ${width * height} luminance values, got ${lumaGrid.size}"
+        }
+        if (width < 4 || height < 4) return lumaGrid.copyOf()
+
+        // Guard nearly-flat inputs so completely uniform patches stay flat instead of amplifying noise.
+        var minVal = 1f
+        var maxVal = 0f
+        for (v in lumaGrid) {
+            val c = v.coerceIn(0f, 1f)
+            if (c < minVal) minVal = c
+            if (c > maxVal) maxVal = c
+        }
+        if (maxVal - minVal < 1e-3f) return lumaGrid.copyOf()
+
+        val txCount = tilesX.coerceIn(1, width)
+        val tyCount = tilesY.coerceIn(1, height)
+        val cdfs = Array(tyCount) { Array(txCount) { FloatArray(bins) } }
+
+        for (ty in 0 until tyCount) {
+            val yStart = (ty * height) / tyCount
+            val yEnd = (((ty + 1) * height) / tyCount).coerceAtLeast(yStart + 1)
+            for (tx in 0 until txCount) {
+                val xStart = (tx * width) / txCount
+                val xEnd = (((tx + 1) * width) / txCount).coerceAtLeast(xStart + 1)
+
+                val hist = IntArray(bins)
+                var count = 0
+                for (y in yStart until yEnd) {
+                    val row = y * width
+                    for (x in xStart until xEnd) {
+                        val norm = ((lumaGrid[row + x].coerceIn(0f, 1f) - minVal) / (maxVal - minVal))
+                            .coerceIn(0f, 1f)
+                        val bin = (norm * (bins - 1)).roundToInt().coerceIn(0, bins - 1)
+                        hist[bin]++
+                        count++
+                    }
+                }
+
+                if (count == 0) continue
+                val clipLimit = ((clipLimitFactor * count) / bins).roundToInt().coerceAtLeast(1)
+                var excess = 0
+                for (b in 0 until bins) {
+                    if (hist[b] > clipLimit) {
+                        excess += hist[b] - clipLimit
+                        hist[b] = clipLimit
+                    }
+                }
+                val bonus = excess / bins
+                val remainder = excess % bins
+                for (b in 0 until bins) {
+                    hist[b] += bonus + if (b < remainder) 1 else 0
+                }
+
+                val cdf = cdfs[ty][tx]
+                var cumulative = 0
+                for (b in 0 until bins) {
+                    cumulative += hist[b]
+                    cdf[b] = cumulative.toFloat() / count.toFloat()
+                }
+            }
+        }
+
+        val tileW = width.toFloat() / txCount
+        val tileH = height.toFloat() / tyCount
+        val output = FloatArray(lumaGrid.size)
+
+        for (y in 0 until height) {
+            val fy = ((y + 0.5f) / tileH) - 0.5f
+            val ty0 = fy.toInt().coerceIn(0, tyCount - 1)
+            val ty1 = (ty0 + 1).coerceIn(0, tyCount - 1)
+            val wy = if (ty0 == ty1) 0f else (fy - ty0).coerceIn(0f, 1f)
+
+            for (x in 0 until width) {
+                val fx = ((x + 0.5f) / tileW) - 0.5f
+                val tx0 = fx.toInt().coerceIn(0, txCount - 1)
+                val tx1 = (tx0 + 1).coerceIn(0, txCount - 1)
+                val wx = if (tx0 == tx1) 0f else (fx - tx0).coerceIn(0f, 1f)
+
+                val idx = y * width + x
+                val norm = ((lumaGrid[idx].coerceIn(0f, 1f) - minVal) / (maxVal - minVal)).coerceIn(0f, 1f)
+                val bin = (norm * (bins - 1)).roundToInt().coerceIn(0, bins - 1)
+
+                val v00 = cdfs[ty0][tx0][bin]
+                val v10 = cdfs[ty0][tx1][bin]
+                val v01 = cdfs[ty1][tx0][bin]
+                val v11 = cdfs[ty1][tx1][bin]
+
+                val top = v00 * (1f - wx) + v10 * wx
+                val bottom = v01 * (1f - wx) + v11 * wx
+                val claheVal = top * (1f - wy) + bottom * wy
+                // Blend 80% CLAHE + 20% global min-max normalized luma to keep fine micro-shading
+                output[idx] = (0.80f * claheVal + 0.20f * norm).coerceIn(0f, 1f)
+            }
+        }
+        return output
+    }
+
     fun computeVectorsFromLumaGrid(lumaGrid16x16: FloatArray): Pair<List<Float>, List<Float>> {
         require(lumaGrid16x16.size == VECTOR_LENGTH) {
             "Expected $VECTOR_LENGTH luminance samples, got ${lumaGrid16x16.size}"
         }
 
-        val lumaNorm = zAndL2Normalize(lumaGrid16x16)
+        val equalized = applyClahe(lumaGrid16x16, GRID_SIZE, GRID_SIZE)
+        val lumaNorm = zAndL2Normalize(equalized)
 
         val gradient = FloatArray(VECTOR_LENGTH)
         for (y in 0 until GRID_SIZE) {
             for (x in 0 until GRID_SIZE) {
-                val left = lumaGrid16x16[y * GRID_SIZE + (x - 1).coerceAtLeast(0)]
-                val right = lumaGrid16x16[y * GRID_SIZE + (x + 1).coerceAtMost(GRID_SIZE - 1)]
-                val up = lumaGrid16x16[(y - 1).coerceAtLeast(0) * GRID_SIZE + x]
-                val down = lumaGrid16x16[(y + 1).coerceAtMost(GRID_SIZE - 1) * GRID_SIZE + x]
+                val left = equalized[y * GRID_SIZE + (x - 1).coerceAtLeast(0)]
+                val right = equalized[y * GRID_SIZE + (x + 1).coerceAtMost(GRID_SIZE - 1)]
+                val up = equalized[(y - 1).coerceAtLeast(0) * GRID_SIZE + x]
+                val down = equalized[(y + 1).coerceAtMost(GRID_SIZE - 1) * GRID_SIZE + x]
                 val gx = right - left
                 val gy = down - up
-                gradient[y * GRID_SIZE + x] = abs(gx) + abs(gy)
+                gradient[y * GRID_SIZE + x] = hypot(gx, gy)
             }
         }
         val edgeNorm = zAndL2Normalize(gradient)
@@ -144,12 +382,13 @@ object FaceSignatureMatcher {
 
     /**
      * Computes a 144-dimension Histogram of Oriented Gradients (HOG) descriptor over 4x4 spatial cells
-     * (6x6 px each) and 9 unsigned orientation bins [0..180 deg] from a 24x24 aligned face patch.
+     * (6x6 px each) and 9 unsigned orientation bins [0..180 deg] from a CLAHE-normalized 24x24 patch.
      */
     fun computeHogDescriptor24x24(lumaPatch24x24: FloatArray): List<Float> {
         require(lumaPatch24x24.size == HOG_PATCH_LENGTH) {
             "Expected $HOG_PATCH_LENGTH luminance samples, got ${lumaPatch24x24.size}"
         }
+        val equalized = applyClahe(lumaPatch24x24, HOG_GRID_SIZE, HOG_GRID_SIZE)
         val hog = FloatArray(HOG_VECTOR_LENGTH)
         val piFloat = PI.toFloat()
 
@@ -165,10 +404,10 @@ object FaceSignatureMatcher {
                         val xLeft = (x - 1).coerceAtLeast(0)
                         val xRight = (x + 1).coerceAtMost(HOG_GRID_SIZE - 1)
 
-                        val gx = lumaPatch24x24[y * HOG_GRID_SIZE + xRight] -
-                            lumaPatch24x24[y * HOG_GRID_SIZE + xLeft]
-                        val gy = lumaPatch24x24[yDown * HOG_GRID_SIZE + x] -
-                            lumaPatch24x24[yUp * HOG_GRID_SIZE + x]
+                        val gx = equalized[y * HOG_GRID_SIZE + xRight] -
+                            equalized[y * HOG_GRID_SIZE + xLeft]
+                        val gy = equalized[yDown * HOG_GRID_SIZE + x] -
+                            equalized[yUp * HOG_GRID_SIZE + x]
 
                         val magnitude = hypot(gx, gy)
                         if (magnitude <= 1e-5f) continue
@@ -227,7 +466,6 @@ object FaceSignatureMatcher {
 
     fun mirrorGeometryVector(geometry: List<Float>): List<Float> {
         if (geometry.size != GEOMETRY_VECTOR_LENGTH) return geometry
-        // Swap left-right symmetric ratios at indices (6, 7) if stored as left/right cheek ratios
         val copy = geometry.toMutableList()
         val leftSym = copy[6]
         val rightSym = copy[7]
@@ -363,6 +601,38 @@ object FaceSignatureMatcher {
         }
     }
 
+    /**
+     * Pools verification outcomes across a multi-frame unlock burst, keeping the maximum
+     * similarity score across all clear frames and stored owner templates.
+     * If no frame contained a clear human face, returns [OwnerVerificationOutcome.NoClearFaceDetected]
+     * so covered-camera or pitch-dark frames never trigger false intruder alerts.
+     */
+    fun poolBurstVerificationOutcomes(
+        frameOutcomes: List<Pair<String, OwnerVerificationOutcome>>,
+        threshold: Float = DEFAULT_MATCH_THRESHOLD,
+    ): Pair<OwnerVerificationOutcome, String?> {
+        if (frameOutcomes.isEmpty()) return OwnerVerificationOutcome.NoClearFaceDetected to null
+
+        val bestMatch = frameOutcomes
+            .mapNotNull { (path, out) -> (out as? OwnerVerificationOutcome.OwnerMatched)?.let { path to it } }
+            .maxByOrNull { it.second.bestScore }
+        if (bestMatch != null) {
+            return bestMatch.second to bestMatch.first
+        }
+
+        val bestStranger = frameOutcomes
+            .mapNotNull { (path, out) -> (out as? OwnerVerificationOutcome.StrangerDetected)?.let { path to it } }
+            .maxByOrNull { it.second.bestScore }
+        if (bestStranger != null) {
+            return bestStranger.second to bestStranger.first
+        }
+
+        if (frameOutcomes.any { it.second is OwnerVerificationOutcome.NoProfileEnrolled }) {
+            return OwnerVerificationOutcome.NoProfileEnrolled to frameOutcomes.firstOrNull()?.first
+        }
+        return OwnerVerificationOutcome.NoClearFaceDetected to null
+    }
+
     private fun zAndL2Normalize(values: FloatArray): FloatArray {
         val n = values.size.toFloat()
         var sum = 0f
@@ -414,3 +684,4 @@ object FaceSignatureMatcher {
         return exp(-(rms * rms) / 0.032f).coerceIn(0f, 1f)
     }
 }
+

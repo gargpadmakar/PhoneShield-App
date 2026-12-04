@@ -40,11 +40,17 @@ interface PreferencesRepository {
 
     suspend fun addOwnerFaceTemplate(template: OwnerFaceTemplate)
 
+    suspend fun removeOwnerFaceTemplate(templateId: String) {}
+
     suspend fun clearOwnerFaceTemplates()
 
     suspend fun setLastFailedAuthAtMillis(timestampMillis: Long)
 
     suspend fun setOwnerMatchThresholdPercent(percent: Int)
+
+    suspend fun setHasCompletedWalkthrough(completed: Boolean) {}
+
+    suspend fun setPermissionMonitorState(snapshotJson: String, spoofingAlertSignature: String) {}
 
     suspend fun resetAllPreferences()
 }

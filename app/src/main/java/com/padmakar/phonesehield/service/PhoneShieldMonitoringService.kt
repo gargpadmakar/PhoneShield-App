@@ -1,6 +1,8 @@
 package com.padmakar.phonesehield.service
 
 import android.app.Service
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.ServiceInfo
@@ -12,6 +14,7 @@ import android.os.IBinder
 import androidx.core.content.ContextCompat
 import com.padmakar.phonesehield.core.camera.UnlockMonitoringCoordinator
 import com.padmakar.phonesehield.core.edr.EndpointEdrScanner
+import com.padmakar.phonesehield.core.edr.PermissionMonitorCoordinator
 import com.padmakar.phonesehield.core.network.NetworkBehaviorMonitorCoordinator
 import com.padmakar.phonesehield.core.notification.PhoneShieldNotificationManager
 import com.padmakar.phonesehield.core.security.AntiTheftAlarmManager
@@ -45,9 +48,11 @@ class PhoneShieldMonitoringService : Service() {
     @Inject lateinit var antiTheftAlarmManager: AntiTheftAlarmManager
     @Inject lateinit var endpointEdrScanner: EndpointEdrScanner
     @Inject lateinit var networkBehaviorMonitorCoordinator: NetworkBehaviorMonitorCoordinator
+    @Inject lateinit var permissionMonitorCoordinator: PermissionMonitorCoordinator
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var screenReceiver: ScreenAndUnlockReceiver? = null
+    private var packageChangeReceiver: BroadcastReceiver? = null
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
     private var lastCaptivePortalAlertMillis = 0L
     private var isMonitoringActive = false
@@ -85,6 +90,7 @@ class PhoneShieldMonitoringService : Service() {
         isMonitoringActive = true
         monitoringController.updateRunningState(true)
         registerScreenReceiver()
+        registerPackageChangeReceiver()
         registerNetworkEdrSensor()
 
         val now = System.currentTimeMillis()
@@ -121,6 +127,9 @@ class PhoneShieldMonitoringService : Service() {
             }
             runCatching {
                 networkBehaviorMonitorCoordinator.runSweepIfStale(30L * 60L * 1000L)
+            }
+            runCatching {
+                permissionMonitorCoordinator.evaluateAndLogChanges("MonitoringServiceStart")
             }
         }
     }
@@ -224,6 +233,9 @@ class PhoneShieldMonitoringService : Service() {
                             runCatching {
                                 networkBehaviorMonitorCoordinator.runSweepIfStale(60L * 60L * 1000L)
                             }
+                            runCatching {
+                                permissionMonitorCoordinator.evaluateAndLogChanges("ScreenOnSweep")
+                            }
                         }
                         EventType.SCREEN_OFF -> {
                             securityRepository.recordSecurityEvent(
@@ -284,6 +296,50 @@ class PhoneShieldMonitoringService : Service() {
         screenReceiver = receiver
     }
 
+    private fun registerPackageChangeReceiver() {
+        if (packageChangeReceiver != null) return
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context, intent: Intent) {
+                val action = intent.action ?: return
+                if (action == Intent.ACTION_PACKAGE_ADDED ||
+                    action == Intent.ACTION_PACKAGE_REPLACED ||
+                    action == Intent.ACTION_PACKAGE_REMOVED
+                ) {
+                    serviceScope.launch {
+                        runCatching {
+                            permissionMonitorCoordinator.evaluateAndLogChanges(
+                                triggerSource = "PackageBroadcast",
+                                forceImmediate = true,
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_PACKAGE_ADDED)
+            addAction(Intent.ACTION_PACKAGE_REPLACED)
+            addAction(Intent.ACTION_PACKAGE_REMOVED)
+            addDataScheme("package")
+        }
+        runCatching {
+            ContextCompat.registerReceiver(
+                this,
+                receiver,
+                filter,
+                ContextCompat.RECEIVER_EXPORTED,
+            )
+            packageChangeReceiver = receiver
+        }
+    }
+
+    private fun unregisterPackageChangeReceiver() {
+        packageChangeReceiver?.let { receiver ->
+            runCatching { unregisterReceiver(receiver) }
+        }
+        packageChangeReceiver = null
+    }
+
     private fun registerNetworkEdrSensor() {
         if (networkCallback != null) return
         val cm = getSystemService(CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
@@ -332,6 +388,7 @@ class PhoneShieldMonitoringService : Service() {
     private fun stopMonitoringSession(reason: String) {
         antiTheftAlarmManager.stopAlarm()
         unregisterNetworkEdrSensor()
+        unregisterPackageChangeReceiver()
         screenReceiver?.let { receiver ->
             runCatching { unregisterReceiver(receiver) }
         }
@@ -366,6 +423,7 @@ class PhoneShieldMonitoringService : Service() {
             stopMonitoringSession(reason = "Monitoring service destroyed by system or task removal")
         } else {
             unregisterNetworkEdrSensor()
+            unregisterPackageChangeReceiver()
             screenReceiver?.let { runCatching { unregisterReceiver(it) } }
             screenReceiver = null
             isCameraFgsActive = false

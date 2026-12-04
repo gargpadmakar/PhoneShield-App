@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.Apps
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.GppMaybe
@@ -83,6 +84,7 @@ fun SecurityEventRow(
         EventType.MONITORING_STOPPED -> Icons.Filled.StopCircle
         EventType.CHARGER_DISCONNECTED -> Icons.Filled.PowerOff
         EventType.EDR_DETECTION -> Icons.Filled.Policy
+        EventType.PERMISSION_ALERT -> Icons.Filled.AdminPanelSettings
         EventType.RESPONSE_ACTION -> Icons.Filled.VerifiedUser
     }
 
@@ -151,6 +153,14 @@ fun SecurityEventRow(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
+                    if (event.isOwnAppServiceLog) {
+                        StatusBadge(
+                            label = "Own App",
+                            tone = BadgeTone.INFO,
+                            showDot = false,
+                            testTag = "own_app_badge_${event.id}",
+                        )
+                    }
                     StatusBadge(
                         label = event.detectionMethod.displayName,
                         tone = badgeTone,

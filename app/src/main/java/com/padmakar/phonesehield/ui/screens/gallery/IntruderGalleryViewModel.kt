@@ -2,6 +2,7 @@ package com.padmakar.phonesehield.ui.screens.gallery
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.padmakar.phonesehield.core.camera.OwnerEnrollmentStep
 import com.padmakar.phonesehield.core.camera.OwnerFaceExtractionResult
 import com.padmakar.phonesehield.core.camera.OwnerFaceVerifier
 import com.padmakar.phonesehield.core.camera.UnlockMonitoringCoordinator
@@ -61,6 +62,11 @@ data class IntruderGalleryUiState(
     val viewingEventDetail: SecurityEvent? = null,
     val showCameraCapture: Boolean = false,
     val showOwnerEnrollCamera: Boolean = false,
+    val activeEnrollmentStep: OwnerEnrollmentStep = OwnerEnrollmentStep.STRAIGHT_FRONT,
+    val enrolledStepKeys: Set<String> = emptySet(),
+    val isProcessingEnrollment: Boolean = false,
+    val enrollmentFeedback: String? = null,
+    val enrollmentFeedbackIsError: Boolean = false,
     val ignoreOwnerUnlocksEnabled: Boolean = true,
     val ownerFaceEnrolledCount: Int = 0,
     val ownerMatchThresholdPercent: Int = 65,
@@ -102,6 +108,9 @@ class IntruderGalleryViewModel @Inject constructor(
     private val viewingEventId = MutableStateFlow<Long?>(null)
     private val showCameraCapture = MutableStateFlow(false)
     private val showOwnerEnrollCamera = MutableStateFlow(false)
+    private val activeEnrollmentStep = MutableStateFlow(OwnerEnrollmentStep.STRAIGHT_FRONT)
+    private val isProcessingEnrollment = MutableStateFlow(false)
+    private val enrollmentFeedback = MutableStateFlow<Pair<String, Boolean>?>(null)
     private val statusMessage = MutableStateFlow<String?>(null)
 
     private val coreDataFlow = combine(
@@ -126,9 +135,11 @@ class IntruderGalleryViewModel @Inject constructor(
     private val overlayModalsFlow = combine(
         showCameraCapture,
         showOwnerEnrollCamera,
-        statusMessage,
-    ) { cameraOpen, ownerEnrollOpen, message ->
-        Triple(cameraOpen, ownerEnrollOpen, message)
+        activeEnrollmentStep,
+        isProcessingEnrollment,
+        enrollmentFeedback,
+    ) { cameraOpen, ownerEnrollOpen, step, processing, enrollFeedback ->
+        OverlayModalFlags(cameraOpen, ownerEnrollOpen, step, processing, enrollFeedback)
     }
 
     val uiState: StateFlow<IntruderGalleryUiState> = combine(
@@ -136,7 +147,8 @@ class IntruderGalleryViewModel @Inject constructor(
         runtimeFlagsFlow,
         pageLimitFlow,
         overlayModalsFlow,
-    ) { core, flags, limit, (cameraOpen, ownerEnrollOpen, message) ->
+        statusMessage,
+    ) { core, flags, limit, modals, message ->
         val photosById = core.photos.associateBy { it.id }
         val photosByEventId = core.photos.filter { it.eventId != null }.associateBy { it.eventId!! }
 
@@ -190,8 +202,16 @@ class IntruderGalleryViewModel @Inject constructor(
             isCameraFgsActive = flags.isCameraFgsActive,
             viewingPhoto = core.photos.firstOrNull { it.id == flags.viewingPhotoId },
             viewingEventDetail = sortedItems.firstOrNull { it.event.id == flags.viewingEventId }?.event,
-            showCameraCapture = cameraOpen,
-            showOwnerEnrollCamera = ownerEnrollOpen,
+            showCameraCapture = modals.cameraOpen,
+            showOwnerEnrollCamera = modals.ownerEnrollOpen,
+            activeEnrollmentStep = modals.step,
+            enrolledStepKeys = core.prefs.ownerFaceTemplates
+                .mapNotNull { it.qualityMetadata?.angleStepKey }
+                .filter { it.isNotBlank() }
+                .toSet(),
+            isProcessingEnrollment = modals.isProcessing,
+            enrollmentFeedback = modals.enrollFeedback?.first,
+            enrollmentFeedbackIsError = modals.enrollFeedback?.second == true,
             ignoreOwnerUnlocksEnabled = core.prefs.ignoreOwnerUnlocksEnabled,
             ownerFaceEnrolledCount = core.prefs.ownerFaceTemplates.size,
             ownerMatchThresholdPercent = core.prefs.ownerMatchThresholdPercent,
@@ -414,46 +434,84 @@ class IntruderGalleryViewModel @Inject constructor(
             statusMessage.value = "Camera permission is required to enroll your Owner Face."
             return
         }
-        showOwnerEnrollCamera.value = true
+        viewModelScope.launch {
+            val enrolledKeys = preferencesRepository.observePreferences().first().ownerFaceTemplates
+                .mapNotNull { it.qualityMetadata?.angleStepKey }
+                .toSet()
+            activeEnrollmentStep.value = OwnerEnrollmentStep.entries.firstOrNull {
+                it.key !in enrolledKeys
+            } ?: OwnerEnrollmentStep.STRAIGHT_FRONT
+            enrollmentFeedback.value = null
+            isProcessingEnrollment.value = false
+            showOwnerEnrollCamera.value = true
+        }
+    }
+
+    fun selectEnrollmentStep(step: OwnerEnrollmentStep) {
+        activeEnrollmentStep.value = step
+        enrollmentFeedback.value = null
     }
 
     fun closeOwnerFaceEnrollment() {
         showOwnerEnrollCamera.value = false
+        isProcessingEnrollment.value = false
+        enrollmentFeedback.value = null
     }
 
     fun onOwnerFaceCaptured(filePath: String) {
-        showOwnerEnrollCamera.value = false
+        val capturedStep = activeEnrollmentStep.value
+        isProcessingEnrollment.value = true
+        enrollmentFeedback.value = null
         viewModelScope.launch {
-            val currentCount = preferencesRepository.observePreferences().first().ownerFaceTemplates.size
             val result = ownerFaceVerifier.extractFaceTemplate(
                 filePath = filePath,
-                label = "Owner Angle ${currentCount + 1}",
+                label = capturedStep.shortTitle,
+                stepKey = capturedStep.key,
+                stepTitle = capturedStep.shortTitle,
             )
             withContext(Dispatchers.IO) {
                 imageStorage.deleteFileAtPath(filePath)
             }
+            isProcessingEnrollment.value = false
             when (result) {
                 is OwnerFaceExtractionResult.Success -> {
                     preferencesRepository.addOwnerFaceTemplate(result.template)
-                    val newCount = preferencesRepository.observePreferences().first().ownerFaceTemplates.size
+                    val templates = preferencesRepository.observePreferences().first().ownerFaceTemplates
+                    val enrolledKeys = templates.mapNotNull { it.qualityMetadata?.angleStepKey }.toSet()
+                    val nextStep = OwnerEnrollmentStep.entries.firstOrNull { it.key !in enrolledKeys }
+                    if (nextStep != null) {
+                        activeEnrollmentStep.value = nextStep
+                        enrollmentFeedback.value =
+                            "${capturedStep.shortTitle} saved (${templates.size}/5). Next: ${nextStep.shortTitle}." to false
+                    } else {
+                        enrollmentFeedback.value =
+                            "All 5 angles saved (${templates.size}/5)! Tap Done to finish." to false
+                    }
                     statusMessage.value =
-                        "Owner face saved ($newCount/5). Future unlocks matching you will not alert."
+                        "Owner face saved (${templates.size}/5). Future unlocks matching you will not alert."
+                }
+                is OwnerFaceExtractionResult.QualityGateFailed -> {
+                    enrollmentFeedback.value = result.reason to true
                 }
                 OwnerFaceExtractionResult.NoFaceDetected -> {
-                    statusMessage.value = "No clear face detected. Please try again in good light."
+                    enrollmentFeedback.value =
+                        "No clear face detected. Center your face inside the oval in clear light." to true
                 }
                 is OwnerFaceExtractionResult.MultipleFacesDetected -> {
-                    statusMessage.value = "${result.count} faces detected. Ensure only your face is visible."
+                    enrollmentFeedback.value =
+                        "${result.count} faces detected. Ensure only your face is visible." to true
                 }
                 is OwnerFaceExtractionResult.Error -> {
-                    statusMessage.value = result.reason
+                    enrollmentFeedback.value = result.reason to true
                 }
             }
         }
     }
 
     fun onOwnerEnrollFailed(error: String) {
+        isProcessingEnrollment.value = false
         showOwnerEnrollCamera.value = false
+        enrollmentFeedback.value = null
         statusMessage.value = error
     }
 
@@ -462,6 +520,8 @@ class IntruderGalleryViewModel @Inject constructor(
             val result = ownerFaceVerifier.extractFaceTemplate(
                 filePath = photo.filePath,
                 label = "Vault Confirmed Owner",
+                stepKey = "vault_confirmed",
+                stepTitle = "Vault Confirmed",
             )
             when (result) {
                 is OwnerFaceExtractionResult.Success -> {
@@ -475,6 +535,10 @@ class IntruderGalleryViewModel @Inject constructor(
                     }
                     statusMessage.value =
                         "Added angle to Owner Face Profile & dismissed false alert."
+                }
+                is OwnerFaceExtractionResult.QualityGateFailed -> {
+                    statusMessage.value =
+                        "Photo quality check rejected enrollment (${result.reason}). Enroll via guided camera in Settings or delete this photo."
                 }
                 OwnerFaceExtractionResult.NoFaceDetected -> {
                     statusMessage.value =
@@ -512,6 +576,14 @@ class IntruderGalleryViewModel @Inject constructor(
         val selectedFilter: GalleryRecordFilter,
         val viewingPhotoId: Long?,
         val viewingEventId: Long?,
+    )
+
+    private data class OverlayModalFlags(
+        val cameraOpen: Boolean,
+        val ownerEnrollOpen: Boolean,
+        val step: OwnerEnrollmentStep,
+        val isProcessing: Boolean,
+        val enrollFeedback: Pair<String, Boolean>?,
     )
 
     companion object {

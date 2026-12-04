@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.BatteryChargingFull
 import androidx.compose.material.icons.filled.Campaign
 import androidx.compose.material.icons.filled.CheckCircle
@@ -36,6 +37,7 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -53,6 +55,7 @@ import androidx.compose.ui.unit.dp
 import com.padmakar.phonesehield.domain.model.DeviceIntegritySnapshot
 import com.padmakar.phonesehield.domain.model.NetworkGuardSummary
 import com.padmakar.phonesehield.domain.model.NetworkPostureSnapshot
+import com.padmakar.phonesehield.domain.model.PermissionAuditSummary
 import com.padmakar.phonesehield.domain.model.SecurityCheckStatus
 import com.padmakar.phonesehield.domain.model.SecurityPostureAudit
 import com.padmakar.phonesehield.ui.components.BadgeTone
@@ -502,3 +505,140 @@ fun EdrDefenseQuickCard(
         }
     }
 }
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun PermissionAuditQuickCard(
+    summary: PermissionAuditSummary,
+    onOpenPermissionAudit: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val securityColors = LocalSecurityColors.current
+    val hasSpoofer = summary.locationSpoofingCount > 0 || summary.hasActiveLocationSpoofer
+    val hasExcess = summary.overPrivilegedAppsCount > 0 || hasSpoofer
+
+    Card(
+        shape = MaterialTheme.shapes.large,
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+        border = BorderStroke(
+            1.dp,
+            if (hasExcess) securityColors.alertRed.copy(alpha = 0.45f) else securityColors.cardBorder,
+        ),
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("permission_audit_dashboard_card"),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.AdminPanelSettings,
+                        contentDescription = "Sensitive Permission Audit",
+                        tint = if (hasExcess) securityColors.alertRed else MaterialTheme.colorScheme.primary,
+                    )
+                    Text(
+                        text = "Sensitive Permission & Spoof Audit",
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                }
+
+                StatusBadge(
+                    label = when {
+                        summary.hasActiveLocationSpoofer -> "Active Spoofer"
+                        summary.locationSpoofingCount > 0 -> "${summary.locationSpoofingCount} Spoofer App"
+                        summary.overPrivilegedAppsCount > 0 -> "${summary.overPrivilegedAppsCount} Unnecessary"
+                        summary.appsWithSensitivePermissions > 0 -> "${summary.appsWithSensitivePermissions} Audited"
+                        else -> "Scanning"
+                    },
+                    tone = if (hasExcess) BadgeTone.DANGER else BadgeTone.SUCCESS,
+                    showDot = hasExcess,
+                )
+            }
+
+            Text(
+                text = when {
+                    hasSpoofer ->
+                        "${summary.locationSpoofingCount} app(s) with location spoofing / mock GPS capability detected, plus ${summary.overPrivilegedAppsCount} over-privileged app(s)."
+                    summary.overPrivilegedAppsCount > 0 ->
+                        "${summary.overPrivilegedAppsCount} app(s) hold sensitive permissions (Contacts, Camera, Location, Audio, Video/Media) that do not appear necessary for their function."
+                    else ->
+                        "Inspect Contacts, Camera, Location, Audio & Video permissions, GPS spoofing apps, and timestamped permission change alerts."
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+
+            if (summary.appsWithSensitivePermissions > 0 || hasSpoofer) {
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    listOf(
+                        "Contacts" to summary.contactsCount,
+                        "Camera" to summary.cameraCount,
+                        "Location" to summary.locationCount,
+                        "Audio" to summary.audioCount,
+                        "Video/Media" to summary.videoMediaCount,
+                        "GPS Spoof" to summary.locationSpoofingCount,
+                    ).forEach { (label, count) ->
+                        val highlightSpoof = label == "GPS Spoof" && count > 0
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = if (highlightSpoof) {
+                                securityColors.alertRedContainer
+                            } else {
+                                MaterialTheme.colorScheme.surfaceContainerHigh
+                            },
+                            border = BorderStroke(
+                                1.dp,
+                                if (highlightSpoof) {
+                                    securityColors.alertRed.copy(alpha = 0.5f)
+                                } else {
+                                    securityColors.cardBorder.copy(alpha = 0.7f)
+                                },
+                            ),
+                        ) {
+                            Text(
+                                text = "$label: $count",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (highlightSpoof) securityColors.alertRed else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+                            )
+                        }
+                    }
+                }
+            }
+
+            OutlinedButton(
+                onClick = onOpenPermissionAudit,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .minimumInteractiveComponentSize()
+                    .testTag("dashboard_open_permission_audit"),
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.AdminPanelSettings,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp),
+                )
+                Spacer(modifier = Modifier.size(8.dp))
+                Text("Open App Permission Audit")
+            }
+        }
+    }
+}
+

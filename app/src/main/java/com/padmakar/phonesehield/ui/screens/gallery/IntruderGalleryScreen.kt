@@ -77,6 +77,7 @@ import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil.compose.AsyncImage
 import com.example.R
+import com.padmakar.phonesehield.core.camera.OwnerEnrollmentStep
 import com.padmakar.phonesehield.core.security.BiometricLockHelper
 import com.padmakar.phonesehield.core.security.PermissionStatusChecker
 import com.padmakar.phonesehield.domain.model.CameraMonitoringAvailability
@@ -149,9 +150,19 @@ fun IntruderGalleryScreen(
             onCaptured = viewModel::onOwnerFaceCaptured,
             onError = viewModel::onOwnerEnrollFailed,
             onDismiss = viewModel::closeOwnerFaceEnrollment,
-            badgeLabel = "Owner Face Enrollment",
-            instructionText = "Center your face in good lighting. PhoneShield extracts a local mathematical face signature on-device and discards the photo immediately.",
-            shutterLabel = "Enroll Owner Face Angle",
+            badgeLabel = "Guided Owner Face Enrollment (5 Angles)",
+            instructionText = "Center your face inside the oval with both eyes open.",
+            shutterLabel = "Enroll Angle",
+            isProcessing = uiState.isProcessingEnrollment,
+            showFaceGuideOverlay = true,
+            enrollmentSteps = OwnerEnrollmentStep.entries,
+            activeEnrollmentStep = uiState.activeEnrollmentStep,
+            completedStepKeys = uiState.enrolledStepKeys,
+            onSelectEnrollmentStep = viewModel::selectEnrollmentStep,
+            feedbackBannerText = uiState.enrollmentFeedback,
+            feedbackIsError = uiState.enrollmentFeedbackIsError,
+            doneButtonLabel = "Done (${uiState.ownerFaceEnrolledCount}/5)",
+            onDone = viewModel::closeOwnerFaceEnrollment,
         )
     }
 

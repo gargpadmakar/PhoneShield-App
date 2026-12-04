@@ -39,6 +39,9 @@ class SecurityPreferencesDataSource @Inject constructor(
         val OWNER_FACE_LAST_ENROLLED_AT_MILLIS = longPreferencesKey("owner_face_last_enrolled_at_millis")
         val LAST_FAILED_AUTH_AT_MILLIS = longPreferencesKey("last_failed_auth_at_millis")
         val OWNER_MATCH_THRESHOLD_PERCENT = intPreferencesKey("owner_match_threshold_percent")
+        val HAS_COMPLETED_WALKTHROUGH = booleanPreferencesKey("has_completed_walkthrough")
+        val PERMISSION_GRANT_SNAPSHOT_JSON = stringPreferencesKey("permission_grant_snapshot_json")
+        val LAST_SPOOFING_ALERT_SIGNATURE = stringPreferencesKey("last_spoofing_alert_signature")
     }
 
     val preferencesFlow: Flow<SecurityPreferences> = dataStore.data.map { prefs ->
@@ -64,6 +67,9 @@ class SecurityPreferencesDataSource @Inject constructor(
             ownerFaceLastEnrolledAtMillis = prefs[Keys.OWNER_FACE_LAST_ENROLLED_AT_MILLIS],
             lastFailedAuthAtMillis = prefs[Keys.LAST_FAILED_AUTH_AT_MILLIS],
             ownerMatchThresholdPercent = (prefs[Keys.OWNER_MATCH_THRESHOLD_PERCENT] ?: 65).coerceIn(50, 90),
+            hasCompletedWalkthrough = prefs[Keys.HAS_COMPLETED_WALKTHROUGH] ?: false,
+            permissionGrantSnapshotJson = prefs[Keys.PERMISSION_GRANT_SNAPSHOT_JSON] ?: "",
+            lastSpoofingAlertSignature = prefs[Keys.LAST_SPOOFING_ALERT_SIGNATURE] ?: "",
         )
     }
 
@@ -137,9 +143,29 @@ class SecurityPreferencesDataSource @Inject constructor(
     suspend fun addOwnerFaceTemplate(template: OwnerFaceTemplate) {
         dataStore.edit { prefs ->
             val current = OwnerFaceProfileCodec.decode(prefs[Keys.OWNER_FACE_TEMPLATES_JSON] ?: "")
-            val updated = (current + template).takeLast(MAX_OWNER_FACE_TEMPLATES)
+            val stepKey = template.qualityMetadata?.angleStepKey.orEmpty()
+            val deduplicated = if (stepKey.isNotBlank()) {
+                current.filterNot { it.qualityMetadata?.angleStepKey == stepKey }
+            } else {
+                current
+            }
+            val updated = (deduplicated + template).takeLast(MAX_OWNER_FACE_TEMPLATES)
             prefs[Keys.OWNER_FACE_TEMPLATES_JSON] = OwnerFaceProfileCodec.encode(updated)
             prefs[Keys.OWNER_FACE_LAST_ENROLLED_AT_MILLIS] = template.enrolledAtMillis
+        }
+    }
+
+    suspend fun removeOwnerFaceTemplate(templateId: String) {
+        dataStore.edit { prefs ->
+            val current = OwnerFaceProfileCodec.decode(prefs[Keys.OWNER_FACE_TEMPLATES_JSON] ?: "")
+            val updated = current.filterNot { it.id == templateId }
+            if (updated.isEmpty()) {
+                prefs.remove(Keys.OWNER_FACE_TEMPLATES_JSON)
+                prefs.remove(Keys.OWNER_FACE_LAST_ENROLLED_AT_MILLIS)
+            } else {
+                prefs[Keys.OWNER_FACE_TEMPLATES_JSON] = OwnerFaceProfileCodec.encode(updated)
+                prefs[Keys.OWNER_FACE_LAST_ENROLLED_AT_MILLIS] = updated.maxOf { it.enrolledAtMillis }
+            }
         }
     }
 
@@ -156,6 +182,17 @@ class SecurityPreferencesDataSource @Inject constructor(
 
     suspend fun setOwnerMatchThresholdPercent(percent: Int) {
         dataStore.edit { it[Keys.OWNER_MATCH_THRESHOLD_PERCENT] = percent.coerceIn(50, 90) }
+    }
+
+    suspend fun setHasCompletedWalkthrough(completed: Boolean) {
+        dataStore.edit { it[Keys.HAS_COMPLETED_WALKTHROUGH] = completed }
+    }
+
+    suspend fun setPermissionMonitorState(snapshotJson: String, spoofingAlertSignature: String) {
+        dataStore.edit { prefs ->
+            prefs[Keys.PERMISSION_GRANT_SNAPSHOT_JSON] = snapshotJson
+            prefs[Keys.LAST_SPOOFING_ALERT_SIGNATURE] = spoofingAlertSignature
+        }
     }
 
     suspend fun resetAllPreferences() {

@@ -6,28 +6,30 @@
 
 ## Table of Contents
 
-1. [Overview](#1-overview)
+1. [Overview & Interactive Walkthrough](#1-overview--interactive-walkthrough)
 2. [First-Time Setup Checklist (5 Steps)](#2-first-time-setup-checklist-5-steps)
 3. [Dashboard (Home) & Security Posture Score](#3-dashboard-home--security-posture-score)
-4. [Screen Time & App Breakdown Window](#4-screen-time--app-breakdown-window)
+4. [Interactive Screen Time Donut & App Breakdown](#4-interactive-screen-time-donut--app-breakdown)
 5. [Endpoint Detection & Response (EDR Console)](#5-endpoint-detection--response-edr-console)
-6. [Behavioral App Data Guard (Inbound Rx & Outbound Tx)](#6-behavioral-app-data-guard-inbound-rx--outbound-tx)
-7. [ML Owner Face Verification, Accuracy & Intruder Vault](#7-ml-owner-face-verification-accuracy--intruder-vault)
-8. [Anti-Theft Siren, Torch Strobe & Charger Unplug Guard](#8-anti-theft-siren-torch-strobe--charger-unplug-guard)
-9. [Activity Ledger, Pagination & CSV Export](#9-activity-ledger-pagination--csv-export)
-10. [Reports, Trends & Saved Audit Snapshots](#10-reports-trends--saved-audit-snapshots)
-11. [Settings, Biometric Lock & Data Retention](#11-settings-biometric-lock--data-retention)
-12. [Permissions Reference & OS Limitations](#12-permissions-reference--os-limitations)
-13. [OEM Battery Optimization Tips](#13-oem-battery-optimization-tips)
-14. [Safe Uninstall Guide & FAQ](#14-safe-uninstall-guide--faq)
+6. [Sensitive Permission Audit (Needed vs. Not Needed)](#6-sensitive-permission-audit-needed-vs-not-needed)
+7. [Behavioral App Data Guard (Inbound Rx & Outbound Tx)](#7-behavioral-app-data-guard-inbound-rx--outbound-tx)
+8. [ML Owner Face Verification, Accuracy & Intruder Vault](#8-ml-owner-face-verification-accuracy--intruder-vault)
+9. [Anti-Theft Siren, Torch Strobe & Charger Unplug Guard](#9-anti-theft-siren-torch-strobe--charger-unplug-guard)
+10. [Activity Ledger, Pagination & CSV Export](#10-activity-ledger-pagination--csv-export)
+11. [Reports, Trends & Saved Audit Snapshots](#11-reports-trends--saved-audit-snapshots)
+12. [Settings, Biometric Lock & Data Retention](#12-settings-biometric-lock--data-retention)
+13. [Permissions Reference & OS Limitations](#13-permissions-reference--os-limitations)
+14. [OEM Battery Optimization Tips](#14-oem-battery-optimization-tips)
+15. [Safe Uninstall Guide & FAQ](#15-safe-uninstall-guide--faq)
 
 ---
 
-## 1. Overview
+## 1. Overview & Interactive Walkthrough
 
-**PhoneShield** is a privacy-first, 100% on-device Android security telemetry, Screen Time, anti-theft, and **Endpoint Detection & Response (EDR)** application.
+**PhoneShield** is a privacy-first, 100% on-device Android security telemetry, Screen Time, Sensitive Permission Audit, anti-theft, and **Endpoint Detection & Response (EDR)** application.
 
-- **Zero Cloud Telemetry:** All security events, Screen Time buckets, EDR assessments, and intruder photos remain strictly inside app-private storage (`SQLite / Room` + `DataStore` + `filesDir/intruder_vault`).
+- **Animated Interactive Walkthrough:** On your first launch (after the CRED-style torchlight spotlight splash), PhoneShield presents a **5-slide animated tour** introducing Device Shield, ML Owner Face Verification, Behavioral Data Guard, Sensitive Permission Audit, and Interactive Screen Time. You can swipe through, tap **Skip** or **Get Started**, and **Replay Walkthrough** anytime from **User Manual** or **Settings → Privacy & Application Info**.
+- **Zero Cloud Telemetry:** All security events, Screen Time buckets, EDR assessments, permission audits, and intruder photos remain strictly inside app-private storage (`SQLite / Room` + `DataStore` + `filesDir/intruder_vault`).
 - **Play-Policy Compliant:** Uses standard Android Foreground Services, `CameraX`, `UsageStatsManager`, `DeviceAdminReceiver`, `BiometricPrompt`, and launcher-scoped package queries (`ACTION_MAIN` / `CATEGORY_LAUNCHER`)—with no Accessibility abuse, no hidden overlays, and no `QUERY_ALL_PACKAGES`.
 
 ---
@@ -66,17 +68,17 @@ The **Home** screen gives you an at-a-glance summary of live device protection:
 
 ---
 
-## 4. Screen Time & App Breakdown Window
+## 4. Interactive Screen Time Donut & App Breakdown
 
-PhoneShield tracks how much time you spend across every app on your device:
+PhoneShield renders a **Digital Wellbeing-style interactive donut chart** showing how much time you spend across every app on your device:
 
-- **Home (`Today's Screen Time`):**
-  - Displays **Total Today**, **Active Apps**, and **Unlocks Today**.
-  - Renders a multi-segment color bar comparing your top apps and their percentage of today's total screen time.
-  - **Tap-to-Inspect Breakdown Window:** Tap **Today's Screen Time** (or the **Details / View Breakdown** button) to open an interactive window listing **every app that used screen time today**, its duration, percentage share, and last-used time.
+- **Home (`Today's Screen Time` Donut):**
+  - Displays a multi-colored **animated clockwise donut ring** with non-clipping perimeter app labels (`Other` groups smaller apps automatically) around **Today's** total duration in the center.
+  - **Tap any Donut Slice or Label:** Highlights that app slice and shows its exact duration and percentage share right inside the center hub.
+  - **Live Counters Below the Ring:** Shows today's **Unlocks** and **Active Apps** side by side.
+  - **Dedicated Breakdown Screen:** Tap **View App Breakdown** (or **Reports → Open Screen Time Log**) to open the full `Screen Time Log` window listing every app used today, exact durations, share percentages, and last-used timestamps.
 - **Reports (`Screen Time & App Usage`):**
-  - Switch between **Daily (1d)**, **Weekly (7d)**, and **Monthly (30d)** periods.
-  - Shows **Total Screen Time**, **Daily Average**, **Top App**, and a **7-day bar chart** of daily screen duration alongside the paginated top apps leaderboard.
+  - Switch between **Daily (1d)**, **Weekly (7d)**, and **Monthly (30d)** periods to see period donuts, **Daily Average**, **Top App**, a **7-day bar chart**, and the paginated leaderboard.
 - **Manual Refresh:**
   - Pull-to-refresh on **Home** or tap **Refresh Usage** in **Reports** to pull the latest per-day foreground intervals from Android `UsageStatsManager`.
 
@@ -116,7 +118,36 @@ Tap **Export Forensic Bundle** at the top of the EDR Console to share or save a 
 
 ---
 
-## 6. Behavioral App Data Guard (Inbound Rx & Outbound Tx)
+## 6. Sensitive Permission Audit (Needed vs. Not Needed)
+
+Open **Home → Sensitive Permission Audit** (or the **Permission Audit** shortcut inside **Endpoint EDR**) to see which installed apps hold sensitive permissions and whether they actually need them:
+
+### A. Audited Sensitive Permission Groups
+- **Contacts** (`READ_CONTACTS`, `WRITE_CONTACTS`)
+- **Camera** (`CAMERA`)
+- **Location** (`ACCESS_FINE_LOCATION`, `ACCESS_COARSE_LOCATION`, `ACCESS_BACKGROUND_LOCATION`)
+- **Audio / Microphone** (`RECORD_AUDIO`)
+- **Video / Visual Media** (`READ_MEDIA_VIDEO`, `READ_MEDIA_IMAGES`, `READ_EXTERNAL_STORAGE`)
+- **SMS & Call Log** (`READ_SMS`, `RECEIVE_SMS`, `READ_CALL_LOG`, `PROCESS_OUTGOING_CALLS`)
+
+### B. Need Verdict Classification
+PhoneShield analyzes each app's functional category (e.g., Camera/Photo app, Messaging, Maps/Delivery, Banking/Payments, Utility/Calculator, Wallpaper, Games) and assigns a verdict per permission:
+- **Needed:** Core to what the app does (e.g., Camera for a scanner/video app, Location for maps/cab/delivery apps, Contacts for a dialer or messenger).
+- **Optional:** Useful extra convenience, not strictly required (e.g., Camera for QR codes in a shopping/banking app, Location for store finders).
+- **Not Needed (Flagged):** Unnecessary / over-privileged access for that app type (e.g., a calculator, flashlight, wallpaper, offline game, or PDF reader holding Contacts, Microphone, Camera, or Background Location).
+
+### C. Location Spoofing Guard
+- PhoneShield checks installed launcher apps for `ACCESS_MOCK_LOCATION`, known fake-GPS utilities, legacy mock-location settings, and active Android **Mock Location App (`OP_MOCK_LOCATION`)** assignments in **Developer Options**.
+- When clean, **Location Spoofing Guard** shows **No Spoofing**; when an active or capable spoofer is found, PhoneShield highlights it with **App Settings** and **Developer Options** shortcuts and logs an EDR / Alert event.
+
+### D. Timestamped Permission Change Alerts & Taking Action
+- **Real-Time Permission Change Log:** PhoneShield indexes granted sensitive permissions and detects when any app gains or revokes **Contacts, Camera, Location, Audio, Video/Media, or SMS** access (on package install/update, service checks, or screen refresh). Open **Alert Log** inside **Sensitive Permission & Spoof Audit** (or **Activity → Permission Alert**) to inspect **which app** took **which permission** and **when**.
+- Filter tabs let you inspect **Not Needed**, **Optional**, **All Sensitive**, or specific groups (**Contacts**, **Camera**, **Location**, **Audio**, **Video & Media**, **SMS & Calls**).
+- Tap **Revoke / Manage** on any flagged app to open Android's **App Info → Permissions** page and deny the unnecessary permission immediately, or tap **Mark Expected** if your workflow intentionally uses that permission.
+
+---
+
+## 7. Behavioral App Data Guard (Inbound Rx & Outbound Tx)
 
 Open **Endpoint EDR → Data Guard** tab to monitor how every installed app uses mobile/Wi-Fi data even when you are not actively using it:
 
@@ -139,7 +170,7 @@ Open **Endpoint EDR → Data Guard** tab to monitor how every installed app uses
 
 ---
 
-## 7. ML Owner Face Verification, Accuracy & Intruder Vault
+## 8. ML Owner Face Verification, Accuracy & Intruder Vault
 
 PhoneShield avoids false alarms when **you** unlock your own phone, while catching unauthorized users—even if they somehow know your PIN:
 
@@ -161,7 +192,7 @@ PhoneShield avoids false alarms when **you** unlock your own phone, while catchi
 
 ---
 
-## 8. Anti-Theft Siren, Torch Strobe & Charger Unplug Guard
+## 9. Anti-Theft Siren, Torch Strobe & Charger Unplug Guard
 
 1. **Charger Unplug Guard:**
    - Enable **Charger Unplug Guard** in **Settings → Monitoring & Protection** before leaving your device charging in a shared or public space while **Monitoring** is active.
@@ -174,7 +205,7 @@ PhoneShield avoids false alarms when **you** unlock your own phone, while catchi
 
 ---
 
-## 9. Activity Ledger, Pagination & CSV Export
+## 10. Activity Ledger, Pagination & CSV Export
 
 Open the **Activity** tab to audit every recorded event:
 
@@ -184,28 +215,28 @@ Open the **Activity** tab to audit every recorded event:
 
 ---
 
-## 10. Reports, Trends & Saved Audit Snapshots
+## 11. Reports, Trends & Saved Audit Snapshots
 
 Open the **Reports** tab for historical summaries:
 
 - **Time Periods:** Toggle **Daily (1d)**, **Weekly (7d)**, and **Monthly (30d)**.
-- **Charts:** View **Screen Time & App Usage** daily bars alongside **Unlock & Failed Auth Trends** and **Event Category Breakdown**.
+- **Charts:** View **Screen Time & App Usage** interactive donuts & daily bars alongside **Unlock & Failed Auth Trends** and **Event Category Breakdown**.
 - **Saved Audit Snapshots:**
   - Tap **Save Audit Snapshot** anytime to archive the current period's metrics (`Events`, `Unlocks`, `Failed Auth`, `Captures`, `Active Apps`, and `Posture Label`) permanently in Room.
   - PhoneShield also automatically creates **one Daily Auto Audit snapshot per active day** whenever monitoring logs activity, so your archive populates without manual work.
 
 ---
 
-## 11. Settings, Biometric Lock & Data Retention
+## 12. Settings, Biometric Lock & Data Retention
 
-- **Appearance & Splash:** Choose **System**, **Light**, or **Dark Navy** theme and optional **High-Contrast Red Indicators**. Every cold app launch also displays PhoneShield's animated radial **Torchlight Spotlight Reveal** into the Shield Dashboard.
+- **Appearance, Splash & Walkthrough:** Choose **System**, **Light**, or **Dark Navy** theme and optional **High-Contrast Red Indicators**. Every cold app launch displays PhoneShield's animated radial **Torchlight Spotlight Reveal**, and first launch runs the **5-slide Animated Walkthrough** (tap **Replay Walkthrough** here or inside **User Manual** anytime).
 - **Capture, ML & Threshold Controls:** Adjust **Ignore Owner Unlocks**, **ML Accuracy Threshold (`50%`–`90%`)**, **Unlock Capture Cooldown** (`15s`–`5m`), and **Failed Unlock Threshold** (`3`, `5`, `10`).
 - **Retention Cleanup:** Choose `7d`, `30d`, or `90d`. `DataRetentionWorker` runs every 24 hours via `WorkManager` to remove expired logs, usage buckets, and vault JPEGs.
 - **Storage Controls:** Individually delete stored photos, activity history, or wipe all app data cleanly inside Room transactions.
 
 ---
 
-## 12. Permissions Reference & OS Limitations
+## 13. Permissions Reference & OS Limitations
 
 | Permission | Purpose | Required? | Notes |
 | :--- | :--- | :--- | :--- |
@@ -219,7 +250,7 @@ Open the **Reports** tab for historical summaries:
 
 ---
 
-## 13. OEM Battery Optimization Tips
+## 14. OEM Battery Optimization Tips
 
 Aggressive OEM battery managers (Xiaomi **HyperOS / MIUI**, Oppo/Realme **ColorOS**, Vivo **FuntouchOS**, Samsung **OneUI**) can pause background services after screen-off:
 
@@ -229,7 +260,7 @@ Aggressive OEM battery managers (Xiaomi **HyperOS / MIUI**, Oppo/Realme **ColorO
 
 ---
 
-## 14. Safe Uninstall Guide & FAQ
+## 15. Safe Uninstall Guide & FAQ
 
 ### How do I uninstall PhoneShield if Device Admin is active?
 Android prevents uninstalling any app that holds active Device Administrator status. To uninstall:

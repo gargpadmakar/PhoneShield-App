@@ -17,6 +17,7 @@
     <string name="subtitle_edr">Endpoint Detection &amp; Response</string>
     <string name="subtitle_user_manual">Setup Guide, EDR &amp; FAQ</string>
     <string name="subtitle_screen_time">App Breakdown &amp; Session Log</string>
+    <string name="subtitle_permission_audit">Sensitive Permissions &amp; App Need</string>
 
     <!-- Dashboard -->
     <string name="dashboard_status_protected">Shield Monitoring Ready</string>
