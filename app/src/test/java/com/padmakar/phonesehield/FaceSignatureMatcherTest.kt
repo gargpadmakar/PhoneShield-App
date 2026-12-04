@@ -1,15 +1,22 @@
 package com.padmakar.phonesehield
 
+import com.padmakar.phonesehield.core.camera.DetectedFaceVerification
 import com.padmakar.phonesehield.core.camera.FaceEnrollmentQualityGate
 import com.padmakar.phonesehield.core.camera.FaceEnrollmentQualityResult
 import com.padmakar.phonesehield.core.camera.FaceQualityMetadata
 import com.padmakar.phonesehield.core.camera.FaceSignatureMatcher
+import com.padmakar.phonesehield.core.camera.MultiFacePolicy
 import com.padmakar.phonesehield.core.camera.OwnerFaceProfileCodec
 import com.padmakar.phonesehield.core.camera.OwnerFaceTemplate
 import com.padmakar.phonesehield.core.camera.OwnerVerificationOutcome
+import com.padmakar.phonesehield.core.camera.ProbeFaceFeatures
 import kotlin.math.cos
 import kotlin.math.sin
+import kotlin.math.sqrt
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -332,5 +339,244 @@ class FaceSignatureMatcherTest {
         )
         assertTrue(pooledDark is OwnerVerificationOutcome.NoClearFaceDetected)
         assertEquals(null, darkPath)
+    }
+
+    private fun normalizeEmbedding(values: FloatArray): List<Float> {
+        var sq = 0f
+        for (v in values) sq += v * v
+        val norm = sqrt(sq).coerceAtLeast(1e-6f)
+        return List(values.size) { i -> values[i] / norm }
+    }
+
+    @Test
+    fun `deep embedding L2 cosine supports mirror invariance and calibrated 65pct threshold boundary`() {
+        val ownerVec = normalizeEmbedding(FloatArray(128) { idx -> if (idx % 2 == 0) 1f else 0.15f })
+        val template = OwnerFaceTemplate(
+            id = "tflite-owner",
+            label = "Straight Front",
+            lumaVector = List(FaceSignatureMatcher.VECTOR_LENGTH) { 0f },
+            edgeVector = List(FaceSignatureMatcher.VECTOR_LENGTH) { 0f },
+            deepEmbedding = ownerVec,
+            detectorEngine = OwnerFaceTemplate.ENGINE_TFLITE_ML_KIT,
+            enrolledAtMillis = 10_000L,
+            qualityMetadata = FaceQualityMetadata(angleStepKey = "front", templateIndex = 0),
+        )
+
+        val decoded = OwnerFaceProfileCodec.decode(OwnerFaceProfileCodec.encode(listOf(template))).single()
+        assertEquals(128, decoded.deepEmbedding.size)
+
+        // Mirrored deep embedding matches even when direct embedding is orthogonal
+        val strangerVec = normalizeEmbedding(FloatArray(128) { idx -> if (idx % 2 == 1) 1f else -0.15f })
+        val mirroredMatch = FaceSignatureMatcher.matchFeaturesAgainstTemplates(
+            probe = ProbeFaceFeatures(
+                lumaGrid16x16 = FloatArray(FaceSignatureMatcher.VECTOR_LENGTH) { 0.5f },
+                deepEmbedding = strangerVec,
+                mirroredDeepEmbedding = ownerVec,
+            ),
+            templates = listOf(decoded),
+            threshold = 0.65f,
+        )
+        assertTrue(mirroredMatch is OwnerVerificationOutcome.OwnerMatched)
+
+        // Threshold boundary calibration: rawCos = 0.39 -> score ~0.675 (>= 0.65 pass) vs rawCos = 0.35 -> score ~0.625 (< 0.65 fail)
+        val unitOwner = ownerVec.toFloatArray()
+        val unitOrtho = normalizeEmbedding(
+            FloatArray(128) { idx -> if (idx % 2 == 0) -0.15f else 1f }
+        ).toFloatArray()
+        fun blendWithCos(targetCos: Float): List<Float> {
+            val sinPart = sqrt((1f - targetCos * targetCos).coerceAtLeast(0f))
+            return normalizeEmbedding(FloatArray(128) { idx -> targetCos * unitOwner[idx] + sinPart * unitOrtho[idx] })
+        }
+
+        val justAbove = FaceSignatureMatcher.matchFeaturesAgainstTemplates(
+            probe = ProbeFaceFeatures(
+                lumaGrid16x16 = FloatArray(FaceSignatureMatcher.VECTOR_LENGTH) { 0.5f },
+                deepEmbedding = blendWithCos(0.39f),
+            ),
+            templates = listOf(decoded),
+            threshold = 0.65f,
+        )
+        assertTrue(justAbove is OwnerVerificationOutcome.OwnerMatched)
+
+        val justBelow = FaceSignatureMatcher.matchFeaturesAgainstTemplates(
+            probe = ProbeFaceFeatures(
+                lumaGrid16x16 = FloatArray(FaceSignatureMatcher.VECTOR_LENGTH) { 0.5f },
+                deepEmbedding = blendWithCos(0.35f),
+            ),
+            templates = listOf(decoded),
+            threshold = 0.65f,
+        )
+        assertTrue(justBelow is OwnerVerificationOutcome.StrangerDetected)
+    }
+
+    @Test
+    fun `darker lighting shift matches owner while clarity gate filters tiny background or dark or blurry faces`() {
+        val enrolled = buildSyntheticFaceGrid()
+        val (luma, edge) = FaceSignatureMatcher.computeVectorsFromLumaGrid(enrolled)
+        val template = OwnerFaceTemplate(
+            id = "owner-1",
+            label = "Front",
+            lumaVector = luma,
+            edgeVector = edge,
+            enrolledAtMillis = 1_000L,
+        )
+
+        val darkerProbe = buildSyntheticFaceGrid(brightnessOffset = -0.22f, contrastScale = 0.75f)
+        val darkOutcome = FaceSignatureMatcher.matchAgainstTemplates(
+            probeLuma16x16 = darkerProbe,
+            templates = listOf(template),
+        )
+        assertTrue(darkOutcome is OwnerVerificationOutcome.OwnerMatched)
+
+        // Clear face >= 15% passes
+        assertTrue(
+            FaceSignatureMatcher.isClearVerificationFace(
+                faceBoxWidthPx = 180,
+                frameWidthPx = 1000,
+                yawDegrees = 12f,
+                rollDegrees = -8f,
+                lumaGrid = enrolled,
+            )
+        )
+        // Tiny background face < 15% width rejected cleanly
+        assertFalse(
+            FaceSignatureMatcher.isClearVerificationFace(
+                faceBoxWidthPx = 120,
+                frameWidthPx = 1000,
+                yawDegrees = 0f,
+                rollDegrees = 0f,
+                lumaGrid = enrolled,
+            )
+        )
+        // Covered lens / near-black pitch dark frame rejected cleanly
+        val pitchDark = FloatArray(FaceSignatureMatcher.VECTOR_LENGTH) { 0.02f }
+        assertFalse(
+            FaceSignatureMatcher.isClearVerificationFace(
+                faceBoxWidthPx = 300,
+                frameWidthPx = 1000,
+                yawDegrees = 0f,
+                rollDegrees = 0f,
+                lumaGrid = pitchDark,
+            )
+        )
+        // Smooth washed/blurry gradient-less crop rejected cleanly
+        val uniformMid = FloatArray(FaceSignatureMatcher.VECTOR_LENGTH) { 0.5f }
+        assertFalse(
+            FaceSignatureMatcher.isClearVerificationFace(
+                faceBoxWidthPx = 300,
+                frameWidthPx = 1000,
+                yawDegrees = 0f,
+                rollDegrees = 0f,
+                lumaGrid = uniformMid,
+            )
+        )
+    }
+
+    @Test
+    fun `near duplicate enrollment templates are rejected across different steps but allowed when re-capturing same step`() {
+        val grid = buildSyntheticFaceGrid()
+        val (luma, edge) = FaceSignatureMatcher.computeVectorsFromLumaGrid(grid)
+        val existing = OwnerFaceTemplate(
+            id = "t1",
+            label = "Straight Front",
+            lumaVector = luma,
+            edgeVector = edge,
+            enrolledAtMillis = 1_000L,
+            qualityMetadata = FaceQualityMetadata(
+                angleStepKey = "front",
+                yawDegrees = 1f,
+                rollDegrees = 0f,
+                illuminationMean = 0.52f,
+                templateIndex = 0,
+            ),
+        )
+
+        val duplicateOtherStep = existing.copy(
+            id = "t2",
+            label = "Slight Left",
+            qualityMetadata = FaceQualityMetadata(
+                angleStepKey = "slight_left",
+                yawDegrees = 2f,
+                rollDegrees = 1f,
+                illuminationMean = 0.53f,
+            ),
+        )
+        assertNotNull(FaceSignatureMatcher.findNearDuplicateTemplate(duplicateOtherStep, listOf(existing)))
+
+        val genuineTurnedStep = existing.copy(
+            id = "t3",
+            label = "Slight Left",
+            qualityMetadata = FaceQualityMetadata(
+                angleStepKey = "slight_left",
+                yawDegrees = 13f,
+                rollDegrees = 1f,
+                illuminationMean = 0.53f,
+            ),
+        )
+        assertNull(FaceSignatureMatcher.findNearDuplicateTemplate(genuineTurnedStep, listOf(existing)))
+
+        val sameStepRecapture = existing.copy(id = "t4")
+        assertNull(FaceSignatureMatcher.findNearDuplicateTemplate(sameStepRecapture, listOf(existing)))
+    }
+
+    @Test
+    fun `evaluateFrameFaces applies MultiFacePolicy independently of face size and ML Kit ordering`() {
+        // Stranger is much closer/larger (48% width) and returned FIRST before smaller owner (22% width)
+        val strangerFirstLarger = DetectedFaceVerification(
+            bestScore = 0.34f,
+            matchedTemplateId = "owner-1",
+            faceWidthRatio = 0.48f,
+            boxArea = 230_000,
+        )
+        val ownerSmaller = DetectedFaceVerification(
+            bestScore = 0.81f,
+            matchedTemplateId = "owner-1",
+            faceWidthRatio = 0.22f,
+            boxArea = 48_000,
+        )
+
+        // OWNER_PRESENT_WINS: owner wins in either face ordering and tracks additionalUnknownFacesCount
+        val ownerWinsForward = FaceSignatureMatcher.evaluateFrameFaces(
+            faceScores = listOf(strangerFirstLarger, ownerSmaller),
+            threshold = 0.65f,
+            policy = MultiFacePolicy.OWNER_PRESENT_WINS,
+        )
+        assertTrue(ownerWinsForward is OwnerVerificationOutcome.OwnerMatched)
+        val matched = ownerWinsForward as OwnerVerificationOutcome.OwnerMatched
+        assertEquals(1, matched.additionalUnknownFacesCount)
+        assertEquals(2, matched.totalClearFacesCount)
+        assertEquals(0.81f, matched.bestScore, 0.001f)
+
+        val ownerWinsReversed = FaceSignatureMatcher.evaluateFrameFaces(
+            faceScores = listOf(ownerSmaller, strangerFirstLarger),
+            threshold = 0.65f,
+            policy = MultiFacePolicy.OWNER_PRESENT_WINS,
+        )
+        assertEquals(matched, ownerWinsReversed)
+
+        // STRICT_ALL_MUST_BE_OWNER: flags StrangerDetected when any unrecognized clear face accompanies owner
+        val strictOutcome = FaceSignatureMatcher.evaluateFrameFaces(
+            faceScores = listOf(ownerSmaller, strangerFirstLarger),
+            threshold = 0.65f,
+            policy = MultiFacePolicy.STRICT_ALL_MUST_BE_OWNER,
+        )
+        assertTrue(strictOutcome is OwnerVerificationOutcome.StrangerDetected)
+        val strictStranger = strictOutcome as OwnerVerificationOutcome.StrangerDetected
+        assertTrue(strictStranger.ownerPresentInStrictMode)
+        assertEquals(1, strictStranger.unknownFacesCount)
+        assertEquals(2, strictStranger.facesDetected)
+
+        // Two strangers only -> StrangerDetected under OWNER_PRESENT_WINS
+        val twoStrangers = FaceSignatureMatcher.evaluateFrameFaces(
+            faceScores = listOf(
+                DetectedFaceVerification(bestScore = 0.31f, matchedTemplateId = "owner-1", faceWidthRatio = 0.32f),
+                DetectedFaceVerification(bestScore = 0.44f, matchedTemplateId = "owner-1", faceWidthRatio = 0.25f),
+            ),
+            threshold = 0.65f,
+            policy = MultiFacePolicy.OWNER_PRESENT_WINS,
+        )
+        assertTrue(twoStrangers is OwnerVerificationOutcome.StrangerDetected)
+        assertFalse((twoStrangers as OwnerVerificationOutcome.StrangerDetected).ownerPresentInStrictMode)
+        assertEquals(2, twoStrangers.unknownFacesCount)
     }
 }

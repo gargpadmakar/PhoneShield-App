@@ -2,6 +2,7 @@ package com.padmakar.phonesehield.ui.screens.gallery
 
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
+import com.padmakar.phonesehield.core.camera.FaceSignatureMatcher
 import com.padmakar.phonesehield.core.camera.OwnerEnrollmentStep
 import com.padmakar.phonesehield.core.camera.OwnerFaceExtractionResult
 import com.padmakar.phonesehield.core.camera.OwnerFaceVerifier
@@ -475,6 +476,13 @@ class IntruderGalleryViewModel @Inject constructor(
             isProcessingEnrollment.value = false
             when (result) {
                 is OwnerFaceExtractionResult.Success -> {
+                    val existing = preferencesRepository.observePreferences().first().ownerFaceTemplates
+                    val duplicate = FaceSignatureMatcher.findNearDuplicateTemplate(result.template, existing)
+                    if (duplicate != null) {
+                        enrollmentFeedback.value =
+                            "Too similar to '${duplicate.label}'. Turn slightly or vary lighting for a distinct template." to true
+                        return@launch
+                    }
                     preferencesRepository.addOwnerFaceTemplate(result.template)
                     val templates = preferencesRepository.observePreferences().first().ownerFaceTemplates
                     val enrolledKeys = templates.mapNotNull { it.qualityMetadata?.angleStepKey }.toSet()

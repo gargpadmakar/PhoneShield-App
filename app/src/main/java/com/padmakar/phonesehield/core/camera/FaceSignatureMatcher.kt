@@ -11,6 +11,20 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 
+enum class MultiFacePolicy(
+    val label: String,
+    val description: String,
+) {
+    OWNER_PRESENT_WINS(
+        label = "Owner Present Wins",
+        description = "Allow unlock when the enrolled owner is verified anywhere in frame, even if bystanders appear alongside them (logs an informational event, no intruder photo or alarm).",
+    ),
+    STRICT_ALL_MUST_BE_OWNER(
+        label = "Strict (All Must Be Owner)",
+        description = "Trigger Stranger Detected if any clear unrecognized face appears in frame alongside the owner.",
+    ),
+}
+
 @Serializable
 data class FaceQualityMetadata(
     val angleStepKey: String = "",
@@ -22,6 +36,7 @@ data class FaceQualityMetadata(
     val rightEyeOpenProb: Float = 1f,
     val illuminationMean: Float = 0.5f,
     val illuminationContrast: Float = 0.2f,
+    val templateIndex: Int = 0,
 )
 
 enum class OwnerEnrollmentStep(
@@ -139,11 +154,13 @@ data class OwnerFaceTemplate(
     val edgeVector: List<Float>,
     val hogVector: List<Float> = emptyList(),
     val geometryVector: List<Float> = emptyList(),
+    val deepEmbedding: List<Float> = emptyList(),
     val detectorEngine: String = ENGINE_ML_KIT,
     val enrolledAtMillis: Long,
     val qualityMetadata: FaceQualityMetadata? = null,
 ) {
     companion object {
+        const val ENGINE_TFLITE_ML_KIT = "TFLITE_ML_KIT"
         const val ENGINE_ML_KIT = "ML_KIT_EYE_ALIGNED_CLAHE"
         const val ENGINE_LEGACY = "LEGACY_GRID"
     }
@@ -168,7 +185,8 @@ object OwnerFaceProfileCodec {
                     it.lumaVector.size == FaceSignatureMatcher.VECTOR_LENGTH &&
                         it.edgeVector.size == FaceSignatureMatcher.VECTOR_LENGTH &&
                         (it.hogVector.isEmpty() || it.hogVector.size == FaceSignatureMatcher.HOG_VECTOR_LENGTH) &&
-                        (it.geometryVector.isEmpty() || it.geometryVector.size == FaceSignatureMatcher.GEOMETRY_VECTOR_LENGTH)
+                        (it.geometryVector.isEmpty() || it.geometryVector.size == FaceSignatureMatcher.GEOMETRY_VECTOR_LENGTH) &&
+                        (it.deepEmbedding.isEmpty() || it.deepEmbedding.size >= FaceSignatureMatcher.MIN_DEEP_EMBEDDING_LENGTH)
                 }
         }.getOrDefault(emptyList())
     }
@@ -178,7 +196,16 @@ data class ProbeFaceFeatures(
     val lumaGrid16x16: FloatArray,
     val hogGrid24x24: FloatArray? = null,
     val geometryVector: List<Float> = emptyList(),
+    val deepEmbedding: List<Float> = emptyList(),
+    val mirroredDeepEmbedding: List<Float> = emptyList(),
     val detectorEngine: String = OwnerFaceTemplate.ENGINE_ML_KIT,
+)
+
+data class DetectedFaceVerification(
+    val bestScore: Float,
+    val matchedTemplateId: String,
+    val faceWidthRatio: Float = 0f,
+    val boxArea: Int = 0,
 )
 
 sealed interface OwnerVerificationOutcome {
@@ -188,12 +215,16 @@ sealed interface OwnerVerificationOutcome {
         val bestScore: Float,
         val matchedTemplateId: String,
         val thresholdUsed: Float = FaceSignatureMatcher.DEFAULT_MATCH_THRESHOLD,
+        val additionalUnknownFacesCount: Int = 0,
+        val totalClearFacesCount: Int = 1,
     ) : OwnerVerificationOutcome
 
     data class StrangerDetected(
         val bestScore: Float,
         val facesDetected: Int,
         val thresholdUsed: Float = FaceSignatureMatcher.DEFAULT_MATCH_THRESHOLD,
+        val unknownFacesCount: Int = facesDetected,
+        val ownerPresentInStrictMode: Boolean = false,
     ) : OwnerVerificationOutcome
 }
 
@@ -210,6 +241,7 @@ interface OwnerFaceVerifier {
         filePath: String,
         templates: List<OwnerFaceTemplate>,
         threshold: Float = FaceSignatureMatcher.DEFAULT_MATCH_THRESHOLD,
+        policy: MultiFacePolicy = MultiFacePolicy.OWNER_PRESENT_WINS,
     ): OwnerVerificationOutcome
 
     suspend fun extractFaceTemplate(
@@ -237,11 +269,21 @@ object FaceSignatureMatcher {
     const val HOG_VECTOR_LENGTH = HOG_CELLS_PER_AXIS * HOG_CELLS_PER_AXIS * HOG_BINS // 144
 
     const val GEOMETRY_VECTOR_LENGTH = 8
+    const val MIN_DEEP_EMBEDDING_LENGTH = 64
 
     const val MIN_MATCH_THRESHOLD_PERCENT = 50
     const val DEFAULT_MATCH_THRESHOLD_PERCENT = 65
     const val MAX_MATCH_THRESHOLD_PERCENT = 90
     const val DEFAULT_MATCH_THRESHOLD = DEFAULT_MATCH_THRESHOLD_PERCENT / 100f
+
+    const val MIN_VERIFICATION_FACE_WIDTH_RATIO = 0.15f
+    const val MAX_VERIFICATION_YAW_DEGREES = 55f
+    const val MAX_VERIFICATION_ROLL_DEGREES = 50f
+    const val MIN_CLEAR_FACE_CONTRAST = 0.025f
+    const val MIN_CLEAR_FACE_SHARPNESS = 0.012f
+    const val MIN_CLEAR_FACE_LUMA = 0.055f
+    const val MAX_CLEAR_FACE_LUMA = 0.945f
+    const val NEAR_DUPLICATE_SIMILARITY_THRESHOLD = 0.965f
 
     /**
      * Contrast-Limited Adaptive Histogram Equalization (CLAHE) with bilinear tile interpolation
@@ -474,47 +516,223 @@ object FaceSignatureMatcher {
         return copy
     }
 
+    fun computeIlluminationStats(grid: FloatArray): Pair<Float, Float> {
+        if (grid.isEmpty()) return 0f to 0f
+        var sum = 0f
+        for (v in grid) sum += v
+        val mean = sum / grid.size
+        var sq = 0f
+        for (v in grid) {
+            val d = v - mean
+            sq += d * d
+        }
+        return mean to sqrt(sq / grid.size)
+    }
+
+    fun computeGradientSharpness(
+        lumaGrid: FloatArray,
+        width: Int,
+        height: Int = width,
+    ): Float {
+        if (lumaGrid.size != width * height || width < 3 || height < 3) return 0f
+        var sumGrad = 0f
+        var count = 0
+        for (y in 1 until height - 1) {
+            val row = y * width
+            for (x in 1 until width - 1) {
+                val gx = lumaGrid[row + x + 1] - lumaGrid[row + x - 1]
+                val gy = lumaGrid[(y + 1) * width + x] - lumaGrid[(y - 1) * width + x]
+                sumGrad += hypot(gx, gy)
+                count++
+            }
+        }
+        return if (count > 0) sumGrad / count.toFloat() else 0f
+    }
+
+    /**
+     * Rejects tiny background faces (< 15% of frame width), occluded/dark lenses, blown-out glare,
+     * motion blur, and extreme head angles so non-clear faces neither false-match nor trigger
+     * spurious StrangerDetected alerts.
+     */
+    fun isClearVerificationFace(
+        faceBoxWidthPx: Int,
+        frameWidthPx: Int,
+        yawDegrees: Float,
+        rollDegrees: Float,
+        lumaGrid: FloatArray,
+        gridSide: Int = GRID_SIZE,
+    ): Boolean {
+        if (frameWidthPx <= 0 || faceBoxWidthPx <= 0) return false
+        val widthRatio = faceBoxWidthPx.toFloat() / frameWidthPx.toFloat()
+        if (widthRatio < MIN_VERIFICATION_FACE_WIDTH_RATIO) return false
+        if (abs(yawDegrees) > MAX_VERIFICATION_YAW_DEGREES) return false
+        if (abs(rollDegrees) > MAX_VERIFICATION_ROLL_DEGREES) return false
+
+        val (meanLuma, contrast) = computeIlluminationStats(lumaGrid)
+        if (meanLuma < MIN_CLEAR_FACE_LUMA || meanLuma > MAX_CLEAR_FACE_LUMA) return false
+        if (contrast < MIN_CLEAR_FACE_CONTRAST) return false
+
+        val sharpness = computeGradientSharpness(lumaGrid, gridSide, gridSide)
+        return sharpness >= MIN_CLEAR_FACE_SHARPNESS
+    }
+
+    fun findNearDuplicateTemplate(
+        candidate: OwnerFaceTemplate,
+        existing: List<OwnerFaceTemplate>,
+    ): OwnerFaceTemplate? {
+        val candidateKey = candidate.qualityMetadata?.angleStepKey.orEmpty()
+        for (other in existing) {
+            val otherKey = other.qualityMetadata?.angleStepKey.orEmpty()
+            // Re-capturing the exact same enrollment step intentionally replaces it.
+            if (candidateKey.isNotBlank() && otherKey == candidateKey) continue
+
+            val useDeep = candidate.deepEmbedding.size >= MIN_DEEP_EMBEDDING_LENGTH &&
+                other.deepEmbedding.size == candidate.deepEmbedding.size
+            val similarity = if (useDeep) {
+                val cos = cosineSimilaritySigned(candidate.deepEmbedding, other.deepEmbedding)
+                ((cos + 0.15f) / 0.80f).coerceIn(0f, 1f)
+            } else {
+                val lumaCos = cosineSimilarity(candidate.lumaVector, other.lumaVector)
+                val edgeCos = cosineSimilarity(candidate.edgeVector, other.edgeVector)
+                val hasHog = candidate.hogVector.size == HOG_VECTOR_LENGTH &&
+                    other.hogVector.size == HOG_VECTOR_LENGTH
+                if (hasHog) {
+                    val hogCos = cosineSimilarity(candidate.hogVector, other.hogVector)
+                    (0.34f * lumaCos + 0.26f * edgeCos + 0.40f * hogCos).coerceIn(0f, 1f)
+                } else {
+                    (0.58f * lumaCos + 0.42f * edgeCos).coerceIn(0f, 1f)
+                }
+            }
+
+            if (similarity < NEAR_DUPLICATE_SIMILARITY_THRESHOLD) continue
+
+            val candMeta = candidate.qualityMetadata
+            val otherMeta = other.qualityMetadata
+            val samePoseAndLight = if (candMeta != null && otherMeta != null) {
+                abs(candMeta.yawDegrees - otherMeta.yawDegrees) <= 4.5f &&
+                    abs(candMeta.rollDegrees - otherMeta.rollDegrees) <= 4.5f &&
+                    abs(candMeta.illuminationMean - otherMeta.illuminationMean) <= 0.05f
+            } else {
+                similarity >= 0.985f
+            }
+            if (samePoseAndLight) {
+                return other
+            }
+        }
+        return null
+    }
+
     fun scoreTemplateEnsemble(
         probeLuma: List<Float>,
         probeEdge: List<Float>,
         probeHog: List<Float>,
         probeGeometry: List<Float>,
         template: OwnerFaceTemplate,
+        probeDeep: List<Float> = emptyList(),
     ): Float {
-        if (probeLuma.size != VECTOR_LENGTH ||
-            probeEdge.size != VECTOR_LENGTH ||
-            template.lumaVector.size != VECTOR_LENGTH ||
-            template.edgeVector.size != VECTOR_LENGTH
-        ) {
-            return 0f
+        val hasDeep = probeDeep.size >= MIN_DEEP_EMBEDDING_LENGTH &&
+            template.deepEmbedding.size == probeDeep.size
+        val deepScore = if (hasDeep) {
+            val rawCos = cosineSimilaritySigned(probeDeep, template.deepEmbedding)
+            ((rawCos + 0.15f) / 0.80f).coerceIn(0f, 1f)
+        } else {
+            null
         }
-        val lumaCosine = cosineSimilarity(probeLuma, template.lumaVector)
-        val edgeCosine = cosineSimilarity(probeEdge, template.edgeVector)
 
-        val hasHog = probeHog.size == HOG_VECTOR_LENGTH && template.hogVector.size == HOG_VECTOR_LENGTH
-        val hasGeometry = probeGeometry.size == GEOMETRY_VECTOR_LENGTH &&
-            template.geometryVector.size == GEOMETRY_VECTOR_LENGTH
+        val hasClassicVectors = probeLuma.size == VECTOR_LENGTH &&
+            probeEdge.size == VECTOR_LENGTH &&
+            template.lumaVector.size == VECTOR_LENGTH &&
+            template.edgeVector.size == VECTOR_LENGTH
 
-        val score = when {
-            hasHog && hasGeometry -> {
-                val hogCosine = cosineSimilarity(probeHog, template.hogVector)
-                val geomSimilarity = rbfGeometrySimilarity(probeGeometry, template.geometryVector)
-                (0.28f * lumaCosine) +
-                    (0.22f * edgeCosine) +
-                    (0.32f * hogCosine) +
-                    (0.18f * geomSimilarity)
+        val structuralScore = if (hasClassicVectors) {
+            val lumaCosine = cosineSimilarity(probeLuma, template.lumaVector)
+            val edgeCosine = cosineSimilarity(probeEdge, template.edgeVector)
+            val hasHog = probeHog.size == HOG_VECTOR_LENGTH && template.hogVector.size == HOG_VECTOR_LENGTH
+            val hasGeometry = probeGeometry.size == GEOMETRY_VECTOR_LENGTH &&
+                template.geometryVector.size == GEOMETRY_VECTOR_LENGTH
+            when {
+                hasHog && hasGeometry -> {
+                    val hogCosine = cosineSimilarity(probeHog, template.hogVector)
+                    val geomSimilarity = rbfGeometrySimilarity(probeGeometry, template.geometryVector)
+                    (0.28f * lumaCosine) +
+                        (0.22f * edgeCosine) +
+                        (0.32f * hogCosine) +
+                        (0.18f * geomSimilarity)
+                }
+                hasHog -> {
+                    val hogCosine = cosineSimilarity(probeHog, template.hogVector)
+                    (0.34f * lumaCosine) +
+                        (0.26f * edgeCosine) +
+                        (0.40f * hogCosine)
+                }
+                else -> {
+                    (0.58f * lumaCosine) + (0.42f * edgeCosine)
+                }
+            }.coerceIn(0f, 1f)
+        } else {
+            0f
+        }
+
+        val score = if (deepScore != null) {
+            val hasStructuralSignal = hasClassicVectors &&
+                template.lumaVector.any { abs(it) > 1e-4f } &&
+                probeLuma.any { abs(it) > 1e-4f }
+            if (hasStructuralSignal) {
+                (0.85f * deepScore) + (0.15f * structuralScore)
+            } else {
+                deepScore
             }
-            hasHog -> {
-                val hogCosine = cosineSimilarity(probeHog, template.hogVector)
-                (0.34f * lumaCosine) +
-                    (0.26f * edgeCosine) +
-                    (0.40f * hogCosine)
-            }
-            else -> {
-                (0.58f * lumaCosine) + (0.42f * edgeCosine)
-            }
+        } else {
+            structuralScore
         }
         return score.coerceIn(0f, 1f)
+    }
+
+    fun scoreProbeAgainstTemplates(
+        probe: ProbeFaceFeatures,
+        templates: List<OwnerFaceTemplate>,
+    ): Pair<Float, String> {
+        if (templates.isEmpty()) return 0f to ""
+
+        val (directLuma, directEdge) = computeVectorsFromLumaGrid(probe.lumaGrid16x16)
+        val mirroredGrid16 = mirror16x16(probe.lumaGrid16x16)
+        val (mirroredLuma, mirroredEdge) = computeVectorsFromLumaGrid(mirroredGrid16)
+
+        val directHog = probe.hogGrid24x24?.takeIf { it.size == HOG_PATCH_LENGTH }
+            ?.let { computeHogDescriptor24x24(it) }
+            ?: emptyList()
+        val mirroredHog = probe.hogGrid24x24?.takeIf { it.size == HOG_PATCH_LENGTH }
+            ?.let { computeHogDescriptor24x24(mirrorGrid(it, HOG_GRID_SIZE)) }
+            ?: emptyList()
+        val mirroredGeometry = mirrorGeometryVector(probe.geometryVector)
+        val mirroredDeep = probe.mirroredDeepEmbedding.ifEmpty { probe.deepEmbedding }
+
+        var bestScore = 0f
+        var bestTemplateId = ""
+        for (template in templates) {
+            val directScore = scoreTemplateEnsemble(
+                probeLuma = directLuma,
+                probeEdge = directEdge,
+                probeHog = directHog,
+                probeGeometry = probe.geometryVector,
+                template = template,
+                probeDeep = probe.deepEmbedding,
+            )
+            val mirroredScore = scoreTemplateEnsemble(
+                probeLuma = mirroredLuma,
+                probeEdge = mirroredEdge,
+                probeHog = mirroredHog,
+                probeGeometry = mirroredGeometry,
+                template = template,
+                probeDeep = mirroredDeep,
+            )
+            val candidateScore = maxOf(directScore, mirroredScore)
+            if (candidateScore > bestScore) {
+                bestScore = candidateScore
+                bestTemplateId = template.id
+            }
+        }
+        return bestScore to bestTemplateId
     }
 
     fun matchAgainstTemplates(
@@ -550,72 +768,121 @@ object FaceSignatureMatcher {
             MAX_MATCH_THRESHOLD_PERCENT / 100f,
         )
 
-        val (directLuma, directEdge) = computeVectorsFromLumaGrid(probe.lumaGrid16x16)
-        val mirroredGrid16 = mirror16x16(probe.lumaGrid16x16)
-        val (mirroredLuma, mirroredEdge) = computeVectorsFromLumaGrid(mirroredGrid16)
-
-        val directHog = probe.hogGrid24x24?.takeIf { it.size == HOG_PATCH_LENGTH }
-            ?.let { computeHogDescriptor24x24(it) }
-            ?: emptyList()
-        val mirroredHog = probe.hogGrid24x24?.takeIf { it.size == HOG_PATCH_LENGTH }
-            ?.let { computeHogDescriptor24x24(mirrorGrid(it, HOG_GRID_SIZE)) }
-            ?: emptyList()
-        val mirroredGeometry = mirrorGeometryVector(probe.geometryVector)
-
-        var bestScore = 0f
-        var bestTemplateId = ""
-        for (template in templates) {
-            val directScore = scoreTemplateEnsemble(
-                probeLuma = directLuma,
-                probeEdge = directEdge,
-                probeHog = directHog,
-                probeGeometry = probe.geometryVector,
-                template = template,
-            )
-            val mirroredScore = scoreTemplateEnsemble(
-                probeLuma = mirroredLuma,
-                probeEdge = mirroredEdge,
-                probeHog = mirroredHog,
-                probeGeometry = mirroredGeometry,
-                template = template,
-            )
-            val candidateScore = maxOf(directScore, mirroredScore)
-            if (candidateScore > bestScore) {
-                bestScore = candidateScore
-                bestTemplateId = template.id
-            }
-        }
+        val (bestScore, bestTemplateId) = scoreProbeAgainstTemplates(probe, templates)
 
         return if (bestScore >= clampedThreshold && bestTemplateId.isNotEmpty()) {
             OwnerVerificationOutcome.OwnerMatched(
                 bestScore = bestScore,
                 matchedTemplateId = bestTemplateId,
                 thresholdUsed = clampedThreshold,
+                additionalUnknownFacesCount = 0,
+                totalClearFacesCount = facesDetected.coerceAtLeast(1),
             )
         } else {
             OwnerVerificationOutcome.StrangerDetected(
                 bestScore = bestScore,
                 facesDetected = facesDetected,
                 thresholdUsed = clampedThreshold,
+                unknownFacesCount = facesDetected.coerceAtLeast(1),
+                ownerPresentInStrictMode = false,
             )
         }
     }
 
     /**
-     * Pools verification outcomes across a multi-frame unlock burst, keeping the maximum
-     * similarity score across all clear frames and stored owner templates.
-     * If no frame contained a clear human face, returns [OwnerVerificationOutcome.NoClearFaceDetected]
-     * so covered-camera or pitch-dark frames never trigger false intruder alerts.
+     * Evaluates ALL independently-scored clear faces from a single frame regardless of bounding-box
+     * size or ML Kit return ordering.
+     * - Under [MultiFacePolicy.OWNER_PRESENT_WINS]: if ANY clear face meets [threshold], returns
+     *   [OwnerVerificationOutcome.OwnerMatched] with `additionalUnknownFacesCount` equal to the
+     *   count of remaining clear faces below threshold.
+     * - Under [MultiFacePolicy.STRICT_ALL_MUST_BE_OWNER]: if ANY clear face scores below [threshold],
+     *   returns [OwnerVerificationOutcome.StrangerDetected] even if the owner is also present.
+     */
+    fun evaluateFrameFaces(
+        faceScores: List<DetectedFaceVerification>,
+        threshold: Float = DEFAULT_MATCH_THRESHOLD,
+        policy: MultiFacePolicy = MultiFacePolicy.OWNER_PRESENT_WINS,
+    ): OwnerVerificationOutcome {
+        if (faceScores.isEmpty()) return OwnerVerificationOutcome.NoClearFaceDetected
+
+        val clampedThreshold = threshold.coerceIn(
+            MIN_MATCH_THRESHOLD_PERCENT / 100f,
+            MAX_MATCH_THRESHOLD_PERCENT / 100f,
+        )
+
+        val ownerFaces = faceScores.filter {
+            it.bestScore >= clampedThreshold && it.matchedTemplateId.isNotEmpty()
+        }
+        val unknownFaces = faceScores.filter {
+            it.bestScore < clampedThreshold || it.matchedTemplateId.isEmpty()
+        }
+
+        if (ownerFaces.isNotEmpty()) {
+            val bestOwner = ownerFaces.maxBy { it.bestScore }
+            if (policy == MultiFacePolicy.STRICT_ALL_MUST_BE_OWNER && unknownFaces.isNotEmpty()) {
+                val highestUnknown = unknownFaces.maxBy { it.bestScore }
+                return OwnerVerificationOutcome.StrangerDetected(
+                    bestScore = highestUnknown.bestScore,
+                    facesDetected = faceScores.size,
+                    thresholdUsed = clampedThreshold,
+                    unknownFacesCount = unknownFaces.size,
+                    ownerPresentInStrictMode = true,
+                )
+            }
+            return OwnerVerificationOutcome.OwnerMatched(
+                bestScore = bestOwner.bestScore,
+                matchedTemplateId = bestOwner.matchedTemplateId,
+                thresholdUsed = clampedThreshold,
+                additionalUnknownFacesCount = unknownFaces.size,
+                totalClearFacesCount = faceScores.size,
+            )
+        }
+
+        val bestUnknown = faceScores.maxBy { it.bestScore }
+        return OwnerVerificationOutcome.StrangerDetected(
+            bestScore = bestUnknown.bestScore,
+            facesDetected = faceScores.size,
+            thresholdUsed = clampedThreshold,
+            unknownFacesCount = faceScores.size,
+            ownerPresentInStrictMode = false,
+        )
+    }
+
+    /**
+     * Pools verification outcomes across a multi-frame unlock burst according to [policy].
+     * - [MultiFacePolicy.OWNER_PRESENT_WINS]: any frame matching the owner wins (preferring highest
+     *   score); no intruder photo is kept.
+     * - [MultiFacePolicy.STRICT_ALL_MUST_BE_OWNER]: if any frame flagged a clear unrecognized face
+     *   alongside the owner (or only strangers appeared across all frames), [StrangerDetected] wins.
+     * - If no frame contained a clear human face, returns [OwnerVerificationOutcome.NoClearFaceDetected]
+     *   so covered-camera or pitch-dark frames never trigger false intruder alerts.
      */
     fun poolBurstVerificationOutcomes(
         frameOutcomes: List<Pair<String, OwnerVerificationOutcome>>,
         threshold: Float = DEFAULT_MATCH_THRESHOLD,
+        policy: MultiFacePolicy = MultiFacePolicy.OWNER_PRESENT_WINS,
     ): Pair<OwnerVerificationOutcome, String?> {
         if (frameOutcomes.isEmpty()) return OwnerVerificationOutcome.NoClearFaceDetected to null
 
+        if (policy == MultiFacePolicy.STRICT_ALL_MUST_BE_OWNER) {
+            val strictViolation = frameOutcomes
+                .mapNotNull { (path, out) ->
+                    (out as? OwnerVerificationOutcome.StrangerDetected)
+                        ?.takeIf { it.ownerPresentInStrictMode }
+                        ?.let { path to it }
+                }
+                .maxByOrNull { it.second.bestScore }
+            if (strictViolation != null) {
+                return strictViolation.second to strictViolation.first
+            }
+        }
+
         val bestMatch = frameOutcomes
             .mapNotNull { (path, out) -> (out as? OwnerVerificationOutcome.OwnerMatched)?.let { path to it } }
-            .maxByOrNull { it.second.bestScore }
+            .maxWithOrNull(
+                compareBy<Pair<String, OwnerVerificationOutcome.OwnerMatched>> { it.second.bestScore }
+                    .thenBy { it.second.additionalUnknownFacesCount }
+            )
         if (bestMatch != null) {
             return bestMatch.second to bestMatch.first
         }
@@ -656,7 +923,11 @@ object FaceSignatureMatcher {
         return centered
     }
 
-    private fun cosineSimilarity(a: List<Float>, b: List<Float>): Float {
+    private fun cosineSimilarity(a: List<Float>, b: List<Float>): Float =
+        cosineSimilaritySigned(a, b).coerceIn(0f, 1f)
+
+    private fun cosineSimilaritySigned(a: List<Float>, b: List<Float>): Float {
+        if (a.size != b.size || a.isEmpty()) return 0f
         var dot = 0f
         var magA = 0f
         var magB = 0f
@@ -669,7 +940,7 @@ object FaceSignatureMatcher {
         }
         val denom = sqrt(magA) * sqrt(magB)
         if (denom < 1e-5f) return 0f
-        return (dot / denom).coerceIn(0f, 1f)
+        return (dot / denom).coerceIn(-1f, 1f)
     }
 
     private fun rbfGeometrySimilarity(a: List<Float>, b: List<Float>): Float {

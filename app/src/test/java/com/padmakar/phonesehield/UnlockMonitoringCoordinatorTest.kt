@@ -1,5 +1,6 @@
 package com.padmakar.phonesehield
 
+import com.padmakar.phonesehield.core.camera.MultiFacePolicy
 import com.padmakar.phonesehield.core.camera.OwnerFaceExtractionResult
 import com.padmakar.phonesehield.core.camera.OwnerFaceTemplate
 import com.padmakar.phonesehield.core.camera.OwnerFaceVerifier
@@ -93,15 +94,20 @@ class UnlockMonitoringCoordinatorTest {
             OwnerVerificationOutcome.NoProfileEnrolled
         },
     ) : OwnerFaceVerifier {
+        var policyAwareOutcomeProvider: ((String, List<OwnerFaceTemplate>, Float, MultiFacePolicy) -> OwnerVerificationOutcome)? = null
         var lastThresholdUsed: Float? = null
+        var lastPolicyUsed: MultiFacePolicy? = null
 
         override suspend fun verifyCapturedPhoto(
             filePath: String,
             templates: List<OwnerFaceTemplate>,
             threshold: Float,
+            policy: MultiFacePolicy,
         ): OwnerVerificationOutcome {
             lastThresholdUsed = threshold
-            return outcomeProvider(filePath, templates, threshold)
+            lastPolicyUsed = policy
+            return policyAwareOutcomeProvider?.invoke(filePath, templates, threshold, policy)
+                ?: outcomeProvider(filePath, templates, threshold)
         }
 
         override suspend fun extractFaceTemplate(
@@ -594,7 +600,8 @@ class UnlockMonitoringCoordinatorTest {
         )
 
         val event = coordinator.handleDeviceUnlock(timestampMillis = 130_000L, isCameraFgsEligible = true)
-        assertEquals(3, env.deletedPaths.size)
+        assertEquals(3, capturer.burstInvocations) // 1 initial burst + 2 retries
+        assertEquals(9, env.deletedPaths.size)
         assertEquals(CaptureStatus.PHOTO_UNAVAILABLE, event.captureStatus)
         assertFalse(event.isSuspicious)
         assertEquals(0, securityRepo.observeIntruderPhotos().first().size)
@@ -647,6 +654,151 @@ class UnlockMonitoringCoordinatorTest {
         assertEquals(CaptureStatus.CAPTURED, event.captureStatus)
         assertEquals(EventType.INTRUDER_CAPTURE, event.eventType)
         assertTrue(event.metadataNote?.contains("51%") == true)
+        assertEquals(1, notifier.alerts.size)
+    }
+
+    @Test
+    fun `near threshold miss retries burst and recovers owner match without saving intruder photo`() = runTest {
+        val securityRepo = FakeSecurityRepository()
+        val prefsRepo = FakePreferencesRepository().apply {
+            setUnlockPhotoMonitoringEnabled(true)
+            setIntruderCaptureConsent(true)
+            setIgnoreOwnerUnlocksEnabled(true)
+            addOwnerFaceTemplate(sampleTemplate("owner-1"))
+        }
+        val env = FakeCaptureEnvironment(tempFolder)
+        val capturer = FakePhotoCapturer().apply {
+            customBurstProvider = { createFile, maxFrames, _, shouldStop ->
+                val paths = mutableListOf<String>()
+                for (i in 0 until maxFrames) {
+                    val f = createFile().apply { writeBytes(byteArrayOf(4, 5)) }
+                    paths += f.absolutePath
+                    if (shouldStop(f.absolutePath)) break
+                }
+                UnlockBurstCaptureResult.Captured(paths)
+            }
+        }
+        var calls = 0
+        val verifier = FakeOwnerFaceVerifier { _, _, threshold ->
+            calls++
+            if (calls <= 3) {
+                // Burst 1 returns near-threshold miss (0.61 < 0.65)
+                OwnerVerificationOutcome.StrangerDetected(bestScore = 0.61f, facesDetected = 1, thresholdUsed = threshold)
+            } else {
+                // Retry burst 2 cleanly verifies owner
+                OwnerVerificationOutcome.OwnerMatched(bestScore = 0.78f, matchedTemplateId = "owner-1", thresholdUsed = threshold)
+            }
+        }
+        val notifier = RecordingAlertNotifier()
+        val coordinator = UnlockMonitoringCoordinator(
+            securityRepository = securityRepo,
+            preferencesRepository = prefsRepo,
+            environment = env,
+            capturer = capturer,
+            ownerFaceVerifier = verifier,
+            alertNotifier = notifier,
+        )
+
+        val event = coordinator.handleDeviceUnlock(timestampMillis = 160_000L, isCameraFgsEligible = true)
+        assertEquals(2, capturer.burstInvocations)
+        assertEquals(4, env.deletedPaths.size) // 3 frames from burst 1 + 1 frame from burst 2
+        assertEquals(CaptureStatus.SKIPPED, event.captureStatus)
+        assertEquals(EventType.DEVICE_UNLOCK, event.eventType)
+        assertFalse(event.isSuspicious)
+        assertEquals(0, securityRepo.observeIntruderPhotos().first().size)
+        assertEquals(0, notifier.alerts.size)
+    }
+
+    @Test
+    fun `owner with stranger in same frame under OWNER_PRESENT_WINS logs OWNER_VERIFIED_WITH_OTHERS and no intruder photo`() = runTest {
+        val securityRepo = FakeSecurityRepository()
+        val prefsRepo = FakePreferencesRepository().apply {
+            setUnlockPhotoMonitoringEnabled(true)
+            setIntruderCaptureConsent(true)
+            setIgnoreOwnerUnlocksEnabled(true)
+            addOwnerFaceTemplate(sampleTemplate("owner-1"))
+        }
+        val env = FakeCaptureEnvironment(tempFolder)
+        val capturer = FakePhotoCapturer()
+        val verifier = FakeOwnerFaceVerifier().apply {
+            policyAwareOutcomeProvider = { _, _, threshold, policy ->
+                assertEquals(MultiFacePolicy.OWNER_PRESENT_WINS, policy)
+                OwnerVerificationOutcome.OwnerMatched(
+                    bestScore = 0.84f,
+                    matchedTemplateId = "owner-1",
+                    thresholdUsed = threshold,
+                    additionalUnknownFacesCount = 1,
+                    totalClearFacesCount = 2,
+                )
+            }
+        }
+        val notifier = RecordingAlertNotifier()
+        val coordinator = UnlockMonitoringCoordinator(
+            securityRepository = securityRepo,
+            preferencesRepository = prefsRepo,
+            environment = env,
+            capturer = capturer,
+            ownerFaceVerifier = verifier,
+            alertNotifier = notifier,
+        )
+
+        val event = coordinator.handleDeviceUnlock(timestampMillis = 180_000L, isCameraFgsEligible = true)
+        assertEquals(MultiFacePolicy.OWNER_PRESENT_WINS, verifier.lastPolicyUsed)
+        assertEquals(EventType.OWNER_VERIFIED_WITH_OTHERS, event.eventType)
+        assertEquals(EventSeverity.INFO, event.severity)
+        assertEquals(CaptureStatus.SKIPPED, event.captureStatus)
+        assertFalse(event.isSuspicious)
+        assertNull(event.photoPath)
+        assertTrue(event.metadataNote?.contains("additionalUnknownFacesCount=1") == true)
+        assertEquals(1, env.deletedPaths.size)
+        assertEquals(0, securityRepo.observeIntruderPhotos().first().size)
+        assertEquals(0, notifier.alerts.size)
+        assertEquals(1, securityRepo.observeUnlockAndCaptureEvents().first().size)
+    }
+
+    @Test
+    fun `owner with stranger under STRICT_ALL_MUST_BE_OWNER triggers StrangerDetected and saves intruder photo`() = runTest {
+        val securityRepo = FakeSecurityRepository()
+        val prefsRepo = FakePreferencesRepository().apply {
+            setUnlockPhotoMonitoringEnabled(true)
+            setIntruderCaptureConsent(true)
+            setIgnoreOwnerUnlocksEnabled(true)
+            setMultiFacePolicy(MultiFacePolicy.STRICT_ALL_MUST_BE_OWNER)
+            addOwnerFaceTemplate(sampleTemplate("owner-1"))
+        }
+        val env = FakeCaptureEnvironment(tempFolder)
+        val capturer = FakePhotoCapturer()
+        val verifier = FakeOwnerFaceVerifier().apply {
+            policyAwareOutcomeProvider = { _, _, threshold, policy ->
+                assertEquals(MultiFacePolicy.STRICT_ALL_MUST_BE_OWNER, policy)
+                OwnerVerificationOutcome.StrangerDetected(
+                    bestScore = 0.37f,
+                    facesDetected = 2,
+                    thresholdUsed = threshold,
+                    unknownFacesCount = 1,
+                    ownerPresentInStrictMode = true,
+                )
+            }
+        }
+        val notifier = RecordingAlertNotifier()
+        val coordinator = UnlockMonitoringCoordinator(
+            securityRepository = securityRepo,
+            preferencesRepository = prefsRepo,
+            environment = env,
+            capturer = capturer,
+            ownerFaceVerifier = verifier,
+            alertNotifier = notifier,
+        )
+
+        val event = coordinator.handleDeviceUnlock(timestampMillis = 200_000L, isCameraFgsEligible = true)
+        assertEquals(MultiFacePolicy.STRICT_ALL_MUST_BE_OWNER, verifier.lastPolicyUsed)
+        assertEquals(EventType.INTRUDER_CAPTURE, event.eventType)
+        assertEquals(EventSeverity.HIGH, event.severity)
+        assertEquals(CaptureStatus.CAPTURED, event.captureStatus)
+        assertTrue(event.isSuspicious)
+        assertNotNull(event.photoPath)
+        assertTrue(event.metadataNote?.contains("Strict Policy") == true)
+        assertEquals(1, securityRepo.observeIntruderPhotos().first().size)
         assertEquals(1, notifier.alerts.size)
     }
 }

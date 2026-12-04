@@ -72,6 +72,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.BuildConfig
 import com.example.R
 import com.padmakar.phonesehield.core.camera.FaceSignatureMatcher
+import com.padmakar.phonesehield.core.camera.MultiFacePolicy
 import com.padmakar.phonesehield.core.camera.OwnerEnrollmentStep
 import com.padmakar.phonesehield.core.security.BiometricLockHelper
 import com.padmakar.phonesehield.core.security.PermissionStatusChecker
@@ -471,6 +472,36 @@ fun SettingsScreen(
                                     )
                                 }
                             }
+                        }
+
+                        HorizontalDivider(color = securityColors.cardBorder)
+
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Text(
+                                text = "Multi-Face Unlock Policy",
+                                style = MaterialTheme.typography.labelLarge,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.testTag("multi_face_policy_title"),
+                            )
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                MultiFacePolicy.entries.forEach { policy ->
+                                    FilterChip(
+                                        selected = prefs.multiFacePolicy == policy,
+                                        onClick = { viewModel.setMultiFacePolicy(policy) },
+                                        label = { Text(policy.label) },
+                                        modifier = Modifier.testTag("multi_face_policy_${policy.name}"),
+                                    )
+                                }
+                            }
+                            Text(
+                                text = prefs.multiFacePolicy.description,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.testTag("multi_face_policy_description"),
+                            )
                         }
 
                         FlowRow(

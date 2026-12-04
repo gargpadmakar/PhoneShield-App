@@ -16,6 +16,7 @@ enum class EventType(val displayName: String) {
     EDR_DETECTION("EDR Detection"),
     RESPONSE_ACTION("EDR Response"),
     PERMISSION_ALERT("Permission Alert"),
+    OWNER_VERIFIED_WITH_OTHERS("Owner Verified (Others)"),
 }
 
 enum class DetectionMethod(val displayName: String, val explanation: String) {
@@ -290,6 +291,8 @@ data class SecurityPreferences(
     val ownerFaceLastEnrolledAtMillis: Long? = null,
     val lastFailedAuthAtMillis: Long? = null,
     val ownerMatchThresholdPercent: Int = 65,
+    val multiFacePolicy: com.padmakar.phonesehield.core.camera.MultiFacePolicy =
+        com.padmakar.phonesehield.core.camera.MultiFacePolicy.OWNER_PRESENT_WINS,
     val hasCompletedWalkthrough: Boolean = false,
     val permissionGrantSnapshotJson: String = "",
     val lastSpoofingAlertSignature: String = "",

@@ -3,6 +3,7 @@ package com.padmakar.phonesehield.ui.screens.settings
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.padmakar.phonesehield.core.camera.FaceSignatureMatcher
+import com.padmakar.phonesehield.core.camera.MultiFacePolicy
 import com.padmakar.phonesehield.core.camera.OwnerEnrollmentStep
 import com.padmakar.phonesehield.core.camera.OwnerFaceExtractionResult
 import com.padmakar.phonesehield.core.camera.OwnerFaceVerifier
@@ -379,6 +380,13 @@ class SettingsViewModel @Inject constructor(
             isProcessingEnrollmentFlow.value = false
             when (result) {
                 is OwnerFaceExtractionResult.Success -> {
+                    val existing = preferencesRepository.observePreferences().first().ownerFaceTemplates
+                    val duplicate = FaceSignatureMatcher.findNearDuplicateTemplate(result.template, existing)
+                    if (duplicate != null) {
+                        enrollmentFeedbackFlow.value =
+                            "Too similar to '${duplicate.label}'. Turn slightly or vary lighting/expression for a distinct template." to true
+                        return@launch
+                    }
                     preferencesRepository.addOwnerFaceTemplate(result.template)
                     val templates = preferencesRepository.observePreferences().first().ownerFaceTemplates
                     val enrolledKeys = templates.mapNotNull { it.qualityMetadata?.angleStepKey }.toSet()
@@ -438,6 +446,13 @@ class SettingsViewModel @Inject constructor(
         }
     }
 
+    fun setMultiFacePolicy(policy: MultiFacePolicy) {
+        viewModelScope.launch {
+            preferencesRepository.setMultiFacePolicy(policy)
+            feedbackFlow.value = "Multi-face policy set to ${policy.label}."
+        }
+    }
+
     fun openOwnerFaceTest() {
         val snap = permissionChecker.getSnapshot()
         permissionsFlow.value = snap
@@ -475,6 +490,7 @@ class SettingsViewModel @Inject constructor(
                 filePath = filePath,
                 templates = prefs.ownerFaceTemplates,
                 threshold = thresholdPercent / 100f,
+                policy = prefs.multiFacePolicy,
             )
             withContext(Dispatchers.IO) {
                 imageStorage.deleteFileAtPath(filePath)
@@ -482,11 +498,20 @@ class SettingsViewModel @Inject constructor(
             feedbackFlow.value = when (outcome) {
                 is OwnerVerificationOutcome.OwnerMatched -> {
                     val pct = (outcome.bestScore * 100f).roundToInt()
-                    "ML Match Passed: $pct% owner similarity (>= $thresholdPercent% threshold)."
+                    val extra = if (outcome.additionalUnknownFacesCount > 0) {
+                        " (${outcome.additionalUnknownFacesCount} other clear face(s) in frame)"
+                    } else {
+                        ""
+                    }
+                    "ML Match Passed: $pct% owner similarity (>= $thresholdPercent% threshold)$extra."
                 }
                 is OwnerVerificationOutcome.StrangerDetected -> {
                     val pct = (outcome.bestScore * 100f).roundToInt()
-                    "ML Match Failed (Stranger): $pct% similarity (< $thresholdPercent% threshold)."
+                    if (outcome.ownerPresentInStrictMode) {
+                        "Strict Policy Alert: ${outcome.unknownFacesCount} unrecognized face(s) alongside owner ($pct% < $thresholdPercent%)."
+                    } else {
+                        "ML Match Failed (Stranger): $pct% similarity (< $thresholdPercent% threshold)."
+                    }
                 }
                 OwnerVerificationOutcome.NoClearFaceDetected ->
                     "No clear face detected in test frame. Try brighter lighting."

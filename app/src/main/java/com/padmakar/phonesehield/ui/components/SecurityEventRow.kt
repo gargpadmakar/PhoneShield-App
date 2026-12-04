@@ -86,6 +86,7 @@ fun SecurityEventRow(
         EventType.EDR_DETECTION -> Icons.Filled.Policy
         EventType.PERMISSION_ALERT -> Icons.Filled.AdminPanelSettings
         EventType.RESPONSE_ACTION -> Icons.Filled.VerifiedUser
+        EventType.OWNER_VERIFIED_WITH_OTHERS -> Icons.Filled.VerifiedUser
     }
 
     Card(

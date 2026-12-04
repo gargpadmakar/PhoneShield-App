@@ -1,5 +1,8 @@
 package com.padmakar.phonesehield
 
+import com.padmakar.phonesehield.core.camera.FaceQualityMetadata
+import com.padmakar.phonesehield.core.camera.FaceSignatureMatcher
+import com.padmakar.phonesehield.core.camera.MultiFacePolicy
 import com.padmakar.phonesehield.core.camera.OwnerFaceProfileCodec
 import com.padmakar.phonesehield.core.camera.OwnerFaceTemplate
 import com.padmakar.phonesehield.domain.model.AppNetworkBaseline
@@ -121,7 +124,9 @@ class FakeSecurityRepository : SecurityRepository {
     override fun observeUnlockAndCaptureEvents(): Flow<List<SecurityEvent>> =
         eventsFlow.map { list ->
             list.filter {
-                it.eventType == EventType.DEVICE_UNLOCK || it.eventType == EventType.INTRUDER_CAPTURE
+                it.eventType == EventType.DEVICE_UNLOCK ||
+                    it.eventType == EventType.INTRUDER_CAPTURE ||
+                    it.eventType == EventType.OWNER_VERIFIED_WITH_OTHERS
             }.sortedByDescending { it.timestampMillis }
         }
 
@@ -496,15 +501,27 @@ class FakePreferencesRepository : PreferencesRepository {
         prefsFlow.value = prefsFlow.value.copy(ownerMatchThresholdPercent = percent.coerceIn(50, 90))
     }
 
+    override suspend fun setMultiFacePolicy(policy: MultiFacePolicy) {
+        prefsFlow.value = prefsFlow.value.copy(multiFacePolicy = policy)
+    }
+
     override suspend fun addOwnerFaceTemplate(template: OwnerFaceTemplate) {
         val current = prefsFlow.value.ownerFaceTemplates
+        if (FaceSignatureMatcher.findNearDuplicateTemplate(template, current) != null) {
+            return
+        }
         val stepKey = template.qualityMetadata?.angleStepKey.orEmpty()
         val deduped = if (stepKey.isNotBlank()) {
             current.filterNot { it.qualityMetadata?.angleStepKey == stepKey }
         } else {
             current
         }
-        val updated = (deduped + template).takeLast(5)
+        val updated = (deduped + template)
+            .takeLast(5)
+            .mapIndexed { idx, item ->
+                val meta = item.qualityMetadata ?: FaceQualityMetadata()
+                item.copy(qualityMetadata = meta.copy(templateIndex = idx))
+            }
         prefsFlow.value = prefsFlow.value.copy(
             ownerFaceTemplatesJson = OwnerFaceProfileCodec.encode(updated),
             ownerFaceLastEnrolledAtMillis = template.enrolledAtMillis,
@@ -512,7 +529,12 @@ class FakePreferencesRepository : PreferencesRepository {
     }
 
     override suspend fun removeOwnerFaceTemplate(templateId: String) {
-        val updated = prefsFlow.value.ownerFaceTemplates.filterNot { it.id == templateId }
+        val updated = prefsFlow.value.ownerFaceTemplates
+            .filterNot { it.id == templateId }
+            .mapIndexed { idx, item ->
+                val meta = item.qualityMetadata ?: FaceQualityMetadata()
+                item.copy(qualityMetadata = meta.copy(templateIndex = idx))
+            }
         prefsFlow.value = prefsFlow.value.copy(
             ownerFaceTemplatesJson = OwnerFaceProfileCodec.encode(updated),
             ownerFaceLastEnrolledAtMillis = updated.maxOfOrNull { it.enrolledAtMillis },

@@ -44,7 +44,9 @@ class AndroidUnlockAlertNotifier @Inject constructor(
 }
 
 @Singleton
-class AndroidOwnerFaceRecognizer @Inject constructor() : OwnerFaceVerifier {
+class AndroidOwnerFaceRecognizer @Inject constructor(
+    private val tfliteEmbedder: TfliteFaceEmbedder,
+) : OwnerFaceVerifier {
 
     private val mlKitDetector by lazy {
         val options = FaceDetectorOptions.Builder()
@@ -61,6 +63,7 @@ class AndroidOwnerFaceRecognizer @Inject constructor() : OwnerFaceVerifier {
         filePath: String,
         templates: List<OwnerFaceTemplate>,
         threshold: Float,
+        policy: MultiFacePolicy,
     ): OwnerVerificationOutcome = withContext(Dispatchers.Default) {
         if (templates.isEmpty()) return@withContext OwnerVerificationOutcome.NoProfileEnrolled
 
@@ -73,35 +76,77 @@ class AndroidOwnerFaceRecognizer @Inject constructor() : OwnerFaceVerifier {
                 if (mlFaces.isEmpty()) {
                     return@withContext OwnerVerificationOutcome.NoClearFaceDetected
                 }
-                val primaryFace = mlFaces.maxByOrNull { it.boundingBox.width() * it.boundingBox.height() }
-                    ?: mlFaces.first()
 
-                // Reject near-black / covered-lens hallucinations if face patch has almost zero contrast
-                val features = extractMlKitProbeFeatures(oriented, primaryFace)
-                    ?: return@withContext OwnerVerificationOutcome.NoClearFaceDetected
-                if (computeIlluminationContrast(features.lumaGrid16x16) < MIN_CLEAR_FACE_CONTRAST) {
+                val evaluatedFaces = ArrayList<DetectedFaceVerification>(mlFaces.size)
+                for (face in mlFaces) {
+                    val box = face.boundingBox
+                    val features = extractMlKitProbeFeatures(oriented, face) ?: continue
+                    val isClear = FaceSignatureMatcher.isClearVerificationFace(
+                        faceBoxWidthPx = box.width(),
+                        frameWidthPx = oriented.width,
+                        yawDegrees = face.headEulerAngleY,
+                        rollDegrees = face.headEulerAngleZ,
+                        lumaGrid = features.lumaGrid16x16,
+                        gridSide = FaceSignatureMatcher.GRID_SIZE,
+                    )
+                    if (!isClear) continue
+
+                    val (bestScore, matchedTemplateId) = FaceSignatureMatcher.scoreProbeAgainstTemplates(
+                        probe = features,
+                        templates = templates,
+                    )
+                    evaluatedFaces += DetectedFaceVerification(
+                        bestScore = bestScore,
+                        matchedTemplateId = matchedTemplateId,
+                        faceWidthRatio = box.width().toFloat() / oriented.width.toFloat(),
+                        boxArea = box.width() * box.height(),
+                    )
+                }
+
+                if (evaluatedFaces.isEmpty()) {
                     return@withContext OwnerVerificationOutcome.NoClearFaceDetected
                 }
 
-                return@withContext FaceSignatureMatcher.matchFeaturesAgainstTemplates(
-                    probe = features,
-                    templates = templates,
-                    facesDetected = mlFaces.size,
+                return@withContext FaceSignatureMatcher.evaluateFrameFaces(
+                    faceScores = evaluatedFaces,
                     threshold = threshold,
+                    policy = policy,
                 )
             }
 
             // Defensive fallback to Android framework FaceDetector if ML Kit runtime is unavailable
-            val fallbackFeatures = extractLegacyFallbackProbe(oriented)
-                ?: return@withContext OwnerVerificationOutcome.NoClearFaceDetected
-            if (computeIlluminationContrast(fallbackFeatures.first.lumaGrid16x16) < MIN_CLEAR_FACE_CONTRAST) {
+            val fallbackFaces = extractLegacyFallbackProbes(oriented)
+            if (fallbackFaces.isEmpty()) {
                 return@withContext OwnerVerificationOutcome.NoClearFaceDetected
             }
-            FaceSignatureMatcher.matchFeaturesAgainstTemplates(
-                probe = fallbackFeatures.first,
-                templates = templates,
-                facesDetected = fallbackFeatures.second,
+            val evaluatedFallback = fallbackFaces.mapNotNull { candidate ->
+                val clear = FaceSignatureMatcher.isClearVerificationFace(
+                    faceBoxWidthPx = candidate.faceWidthPx,
+                    frameWidthPx = oriented.width,
+                    yawDegrees = 0f,
+                    rollDegrees = 0f,
+                    lumaGrid = candidate.features.lumaGrid16x16,
+                    gridSide = FaceSignatureMatcher.GRID_SIZE,
+                )
+                if (!clear) return@mapNotNull null
+                val (bestScore, matchedTemplateId) = FaceSignatureMatcher.scoreProbeAgainstTemplates(
+                    probe = candidate.features,
+                    templates = templates,
+                )
+                DetectedFaceVerification(
+                    bestScore = bestScore,
+                    matchedTemplateId = matchedTemplateId,
+                    faceWidthRatio = candidate.widthRatio,
+                    boxArea = candidate.faceWidthPx * candidate.faceWidthPx,
+                )
+            }
+            if (evaluatedFallback.isEmpty()) {
+                return@withContext OwnerVerificationOutcome.NoClearFaceDetected
+            }
+            FaceSignatureMatcher.evaluateFrameFaces(
+                faceScores = evaluatedFallback,
                 threshold = threshold,
+                policy = policy,
             )
         } finally {
             oriented.recycle()
@@ -148,10 +193,18 @@ class AndroidOwnerFaceRecognizer @Inject constructor() : OwnerFaceVerifier {
                 val features = extractMlKitProbeFeatures(oriented, face)
                     ?: return@withContext OwnerFaceExtractionResult.NoFaceDetected
 
-                val (meanLuma, contrastLuma) = computeIlluminationStats(features.lumaGrid16x16)
-                if (contrastLuma < MIN_CLEAR_FACE_CONTRAST) {
+                val (meanLuma, contrastLuma) = FaceSignatureMatcher.computeIlluminationStats(features.lumaGrid16x16)
+                val sharpness = FaceSignatureMatcher.computeGradientSharpness(
+                    features.lumaGrid16x16,
+                    FaceSignatureMatcher.GRID_SIZE,
+                )
+                if (contrastLuma < FaceSignatureMatcher.MIN_CLEAR_FACE_CONTRAST ||
+                    meanLuma < FaceSignatureMatcher.MIN_CLEAR_FACE_LUMA ||
+                    meanLuma > FaceSignatureMatcher.MAX_CLEAR_FACE_LUMA ||
+                    sharpness < FaceSignatureMatcher.MIN_CLEAR_FACE_SHARPNESS
+                ) {
                     return@withContext OwnerFaceExtractionResult.QualityGateFailed(
-                        "Lighting is too dark or washed out. Move to clearer lighting and try again."
+                        "Lighting or focus is too poor/blurry. Hold steady in clearer lighting and try again."
                     )
                 }
 
@@ -159,6 +212,11 @@ class AndroidOwnerFaceRecognizer @Inject constructor() : OwnerFaceVerifier {
                 val hogVector = features.hogGrid24x24
                     ?.let { FaceSignatureMatcher.computeHogDescriptor24x24(it) }
                     .orEmpty()
+                val engineName = if (features.deepEmbedding.isNotEmpty()) {
+                    OwnerFaceTemplate.ENGINE_TFLITE_ML_KIT
+                } else {
+                    OwnerFaceTemplate.ENGINE_ML_KIT
+                }
 
                 return@withContext OwnerFaceExtractionResult.Success(
                     OwnerFaceTemplate(
@@ -168,7 +226,8 @@ class AndroidOwnerFaceRecognizer @Inject constructor() : OwnerFaceVerifier {
                         edgeVector = edgeVector,
                         hogVector = hogVector,
                         geometryVector = features.geometryVector,
-                        detectorEngine = OwnerFaceTemplate.ENGINE_ML_KIT,
+                        deepEmbedding = features.deepEmbedding,
+                        detectorEngine = engineName,
                         enrolledAtMillis = nowMillis,
                         qualityMetadata = FaceQualityMetadata(
                             angleStepKey = stepKey,
@@ -186,14 +245,27 @@ class AndroidOwnerFaceRecognizer @Inject constructor() : OwnerFaceVerifier {
             }
 
             // Fallback path if ML Kit client fails in sandboxed environment
-            val fallback = extractLegacyFallbackProbe(oriented)
-                ?: return@withContext OwnerFaceExtractionResult.NoFaceDetected
-            if (fallback.second > 1) {
-                return@withContext OwnerFaceExtractionResult.MultipleFacesDetected(fallback.second)
+            val fallbackList = extractLegacyFallbackProbes(oriented)
+            if (fallbackList.isEmpty()) {
+                return@withContext OwnerFaceExtractionResult.NoFaceDetected
             }
-            val (meanLuma, contrastLuma) = computeIlluminationStats(fallback.first.lumaGrid16x16)
-            val (lumaVector, edgeVector) = FaceSignatureMatcher.computeVectorsFromLumaGrid(fallback.first.lumaGrid16x16)
-            val hogVector = fallback.first.hogGrid24x24
+            if (fallbackList.size > 1) {
+                return@withContext OwnerFaceExtractionResult.MultipleFacesDetected(fallbackList.size)
+            }
+            val fallback = fallbackList.first()
+            if (fallback.widthRatio < FaceEnrollmentQualityGate.MIN_FACE_WIDTH_RATIO) {
+                return@withContext OwnerFaceExtractionResult.QualityGateFailed(
+                    "Move closer to the camera so your face fills at least 25% of frame width."
+                )
+            }
+            val (meanLuma, contrastLuma) = FaceSignatureMatcher.computeIlluminationStats(fallback.features.lumaGrid16x16)
+            if (contrastLuma < FaceSignatureMatcher.MIN_CLEAR_FACE_CONTRAST) {
+                return@withContext OwnerFaceExtractionResult.QualityGateFailed(
+                    "Lighting is too dark or washed out. Move to clearer lighting and try again."
+                )
+            }
+            val (lumaVector, edgeVector) = FaceSignatureMatcher.computeVectorsFromLumaGrid(fallback.features.lumaGrid16x16)
+            val hogVector = fallback.features.hogGrid24x24
                 ?.let { FaceSignatureMatcher.computeHogDescriptor24x24(it) }
                 .orEmpty()
             OwnerFaceExtractionResult.Success(
@@ -204,12 +276,17 @@ class AndroidOwnerFaceRecognizer @Inject constructor() : OwnerFaceVerifier {
                     edgeVector = edgeVector,
                     hogVector = hogVector,
                     geometryVector = emptyList(),
-                    detectorEngine = OwnerFaceTemplate.ENGINE_LEGACY,
+                    deepEmbedding = fallback.features.deepEmbedding,
+                    detectorEngine = if (fallback.features.deepEmbedding.isNotEmpty()) {
+                        OwnerFaceTemplate.ENGINE_TFLITE_ML_KIT
+                    } else {
+                        OwnerFaceTemplate.ENGINE_LEGACY
+                    },
                     enrolledAtMillis = nowMillis,
                     qualityMetadata = FaceQualityMetadata(
                         angleStepKey = stepKey,
                         angleGuideTitle = stepTitle.ifBlank { label },
-                        faceWidthRatio = fallback.third,
+                        faceWidthRatio = fallback.widthRatio,
                         illuminationMean = meanLuma,
                         illuminationContrast = contrastLuma,
                     ),
@@ -255,8 +332,8 @@ class AndroidOwnerFaceRecognizer @Inject constructor() : OwnerFaceVerifier {
         val leftCheek = face.getLandmark(FaceLandmark.LEFT_CHEEK)?.position
         val rightCheek = face.getLandmark(FaceLandmark.RIGHT_CHEEK)?.position
 
-        // True affine eye-center alignment to canonical 96x96 face crop when eye landmarks exist
-        val aligned96 = if (leftEye != null && rightEye != null &&
+        // True affine eye-center alignment to canonical 112x112 face crop when eye landmarks exist
+        val alignedCrop = if (leftEye != null && rightEye != null &&
             hypot(rightEye.x - leftEye.x, rightEye.y - leftEye.y) >= 8f
         ) {
             alignByEyeCenters(bitmap = bitmap, leftEye = leftEye, rightEye = rightEye)
@@ -265,9 +342,9 @@ class AndroidOwnerFaceRecognizer @Inject constructor() : OwnerFaceVerifier {
         } ?: return null
 
         return try {
-            val luma96 = readNormalizedLumaArray(aligned96, ALIGNED_CROP_SIZE)
-            val luma24 = areaDownsample(luma96, ALIGNED_CROP_SIZE, FaceSignatureMatcher.HOG_GRID_SIZE)
-            val luma16 = areaDownsample(luma96, ALIGNED_CROP_SIZE, FaceSignatureMatcher.GRID_SIZE)
+            val luma112 = readNormalizedLumaArray(alignedCrop, ALIGNED_CROP_SIZE)
+            val luma24 = areaDownsample(luma112, ALIGNED_CROP_SIZE, FaceSignatureMatcher.HOG_GRID_SIZE)
+            val luma16 = areaDownsample(luma112, ALIGNED_CROP_SIZE, FaceSignatureMatcher.GRID_SIZE)
             val geometry = computeLandmarkGeometryVector(
                 box = box,
                 leftEye = leftEye,
@@ -278,14 +355,21 @@ class AndroidOwnerFaceRecognizer @Inject constructor() : OwnerFaceVerifier {
                 leftCheek = leftCheek,
                 rightCheek = rightCheek,
             )
+            val deepPair = tfliteEmbedder.extractEmbeddingPair(alignedCrop)
             ProbeFaceFeatures(
                 lumaGrid16x16 = luma16,
                 hogGrid24x24 = luma24,
                 geometryVector = geometry,
-                detectorEngine = OwnerFaceTemplate.ENGINE_ML_KIT,
+                deepEmbedding = deepPair?.direct.orEmpty(),
+                mirroredDeepEmbedding = deepPair?.mirrored.orEmpty(),
+                detectorEngine = if (deepPair != null) {
+                    OwnerFaceTemplate.ENGINE_TFLITE_ML_KIT
+                } else {
+                    OwnerFaceTemplate.ENGINE_ML_KIT
+                },
             )
         } finally {
-            aligned96.recycle()
+            alignedCrop.recycle()
         }
     }
 
@@ -390,23 +474,6 @@ class AndroidOwnerFaceRecognizer @Inject constructor() : OwnerFaceVerifier {
         return dst
     }
 
-    private fun computeIlluminationStats(grid: FloatArray): Pair<Float, Float> {
-        if (grid.isEmpty()) return 0f to 0f
-        var sum = 0f
-        for (v in grid) sum += v
-        val mean = sum / grid.size
-        var sq = 0f
-        for (v in grid) {
-            val d = v - mean
-            sq += d * d
-        }
-        val stdDev = sqrt(sq / grid.size)
-        return mean to stdDev
-    }
-
-    private fun computeIlluminationContrast(grid: FloatArray): Float =
-        computeIlluminationStats(grid).second
-
     private fun computeLandmarkGeometryVector(
         box: Rect,
         leftEye: PointF?,
@@ -478,14 +545,14 @@ class AndroidOwnerFaceRecognizer @Inject constructor() : OwnerFaceVerifier {
     }
 
     private data class LegacyFallbackProbe(
-        val first: ProbeFaceFeatures,
-        val second: Int,
-        val third: Float,
+        val features: ProbeFaceFeatures,
+        val faceWidthPx: Int,
+        val widthRatio: Float,
     )
 
-    private fun extractLegacyFallbackProbe(argbBitmap: Bitmap): LegacyFallbackProbe? {
+    private fun extractLegacyFallbackProbes(argbBitmap: Bitmap): List<LegacyFallbackProbe> {
         val evenWidth = argbBitmap.width and 1.inv()
-        if (evenWidth < 16 || argbBitmap.height < 16) return null
+        if (evenWidth < 16 || argbBitmap.height < 16) return emptyList()
         val evenBitmap = if (evenWidth != argbBitmap.width) {
             Bitmap.createBitmap(argbBitmap, 0, 0, evenWidth, argbBitmap.height)
         } else {
@@ -495,41 +562,53 @@ class AndroidOwnerFaceRecognizer @Inject constructor() : OwnerFaceVerifier {
         if (evenBitmap !== argbBitmap) evenBitmap.recycle()
 
         return try {
-            val maxFaces = 3
+            val maxFaces = 4
             val candidates = arrayOfNulls<FaceDetector.Face>(maxFaces)
             val detector = FaceDetector(rgb565.width, rgb565.height, maxFaces)
             val count = detector.findFaces(rgb565, candidates)
             val detected = candidates.take(count)
                 .filterNotNull()
                 .filter { it.confidence() >= 0.35f && it.eyesDistance() >= 6f }
-            if (detected.isEmpty()) return null
+            if (detected.isEmpty()) return emptyList()
 
-            val face = detected.maxByOrNull { it.eyesDistance() } ?: detected.first()
-            val midPoint = PointF()
-            face.getMidPoint(midPoint)
-            val eyeDist = face.eyesDistance()
-            if (eyeDist <= 0f) return null
+            detected.mapNotNull { face ->
+                val midPoint = PointF()
+                face.getMidPoint(midPoint)
+                val eyeDist = face.eyesDistance()
+                if (eyeDist <= 0f) return@mapNotNull null
 
-            val left = (midPoint.x - eyeDist * 1.15f).roundToInt().coerceIn(0, rgb565.width - 2)
-            val top = (midPoint.y - eyeDist * 0.75f).roundToInt().coerceIn(0, rgb565.height - 2)
-            val right = (midPoint.x + eyeDist * 1.15f).roundToInt().coerceIn(left + 2, rgb565.width)
-            val bottom = (midPoint.y + eyeDist * 1.55f).roundToInt().coerceIn(top + 2, rgb565.height)
+                val left = (midPoint.x - eyeDist * 1.15f).roundToInt().coerceIn(0, rgb565.width - 2)
+                val top = (midPoint.y - eyeDist * 0.75f).roundToInt().coerceIn(0, rgb565.height - 2)
+                val right = (midPoint.x + eyeDist * 1.15f).roundToInt().coerceIn(left + 2, rgb565.width)
+                val bottom = (midPoint.y + eyeDist * 1.55f).roundToInt().coerceIn(top + 2, rgb565.height)
 
-            val cropped = Bitmap.createBitmap(rgb565, left, top, right - left, bottom - top)
-            val scaled96 = Bitmap.createScaledBitmap(cropped, ALIGNED_CROP_SIZE, ALIGNED_CROP_SIZE, true)
-            try {
-                val luma96 = readNormalizedLumaArray(scaled96, ALIGNED_CROP_SIZE)
-                val features = ProbeFaceFeatures(
-                    lumaGrid16x16 = areaDownsample(luma96, ALIGNED_CROP_SIZE, FaceSignatureMatcher.GRID_SIZE),
-                    hogGrid24x24 = areaDownsample(luma96, ALIGNED_CROP_SIZE, FaceSignatureMatcher.HOG_GRID_SIZE),
-                    geometryVector = emptyList(),
-                    detectorEngine = OwnerFaceTemplate.ENGINE_LEGACY,
-                )
-                val widthRatio = (right - left).toFloat() / rgb565.width.toFloat()
-                LegacyFallbackProbe(features, detected.size, widthRatio)
-            } finally {
-                if (scaled96 !== cropped) scaled96.recycle()
-                cropped.recycle()
+                val cropped = Bitmap.createBitmap(rgb565, left, top, right - left, bottom - top)
+                val scaledCrop = Bitmap.createScaledBitmap(cropped, ALIGNED_CROP_SIZE, ALIGNED_CROP_SIZE, true)
+                try {
+                    val luma112 = readNormalizedLumaArray(scaledCrop, ALIGNED_CROP_SIZE)
+                    val deepPair = tfliteEmbedder.extractEmbeddingPair(scaledCrop)
+                    val features = ProbeFaceFeatures(
+                        lumaGrid16x16 = areaDownsample(luma112, ALIGNED_CROP_SIZE, FaceSignatureMatcher.GRID_SIZE),
+                        hogGrid24x24 = areaDownsample(luma112, ALIGNED_CROP_SIZE, FaceSignatureMatcher.HOG_GRID_SIZE),
+                        geometryVector = emptyList(),
+                        deepEmbedding = deepPair?.direct.orEmpty(),
+                        mirroredDeepEmbedding = deepPair?.mirrored.orEmpty(),
+                        detectorEngine = if (deepPair != null) {
+                            OwnerFaceTemplate.ENGINE_TFLITE_ML_KIT
+                        } else {
+                            OwnerFaceTemplate.ENGINE_LEGACY
+                        },
+                    )
+                    val boxW = (right - left)
+                    LegacyFallbackProbe(
+                        features = features,
+                        faceWidthPx = boxW,
+                        widthRatio = boxW.toFloat() / rgb565.width.toFloat(),
+                    )
+                } finally {
+                    if (scaledCrop !== cropped) scaledCrop.recycle()
+                    cropped.recycle()
+                }
             }
         } finally {
             rgb565.recycle()
@@ -615,11 +694,10 @@ class AndroidOwnerFaceRecognizer @Inject constructor() : OwnerFaceVerifier {
     }
 
     private companion object {
-        const val ALIGNED_CROP_SIZE = 96
+        const val ALIGNED_CROP_SIZE = 112
         const val TARGET_LEFT_EYE_X = ALIGNED_CROP_SIZE * 0.30f
         const val TARGET_RIGHT_EYE_X = ALIGNED_CROP_SIZE * 0.70f
         const val TARGET_EYE_Y = ALIGNED_CROP_SIZE * 0.36f
-        const val MIN_CLEAR_FACE_CONTRAST = 0.025f
     }
 }
 

@@ -67,6 +67,9 @@ android {
     buildConfig = true
   }
   testOptions { unitTests { isIncludeAndroidResources = true } }
+  androidResources {
+    noCompress += "tflite"
+  }
   dependenciesInfo {
     includeInApk = false
     includeInBundle = true
@@ -116,6 +119,7 @@ dependencies {
   implementation(libs.kotlinx.serialization.json)
   implementation(libs.coil.compose)
   implementation(libs.mlkit.face.detection)
+  implementation(libs.tensorflow.lite)
   // implementation(libs.converter.moshi)
   // implementation(libs.firebase.ai)
   // Uncomment to use Firestore:

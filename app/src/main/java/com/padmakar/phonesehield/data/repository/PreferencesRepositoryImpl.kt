@@ -1,5 +1,6 @@
 package com.padmakar.phonesehield.data.repository
 
+import com.padmakar.phonesehield.core.camera.MultiFacePolicy
 import com.padmakar.phonesehield.core.camera.OwnerFaceTemplate
 import com.padmakar.phonesehield.data.local.datastore.SecurityPreferencesDataSource
 import com.padmakar.phonesehield.domain.model.SecurityPreferences
@@ -72,6 +73,9 @@ class PreferencesRepositoryImpl @Inject constructor(
 
     override suspend fun setOwnerMatchThresholdPercent(percent: Int) =
         dataSource.setOwnerMatchThresholdPercent(percent)
+
+    override suspend fun setMultiFacePolicy(policy: MultiFacePolicy) =
+        dataSource.setMultiFacePolicy(policy)
 
     override suspend fun setHasCompletedWalkthrough(completed: Boolean) =
         dataSource.setHasCompletedWalkthrough(completed)

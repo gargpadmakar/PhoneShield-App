@@ -8,6 +8,9 @@ import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.core.stringSetPreferencesKey
+import com.padmakar.phonesehield.core.camera.FaceQualityMetadata
+import com.padmakar.phonesehield.core.camera.FaceSignatureMatcher
+import com.padmakar.phonesehield.core.camera.MultiFacePolicy
 import com.padmakar.phonesehield.core.camera.OwnerFaceProfileCodec
 import com.padmakar.phonesehield.core.camera.OwnerFaceTemplate
 import com.padmakar.phonesehield.domain.model.SecurityPreferences
@@ -39,6 +42,7 @@ class SecurityPreferencesDataSource @Inject constructor(
         val OWNER_FACE_LAST_ENROLLED_AT_MILLIS = longPreferencesKey("owner_face_last_enrolled_at_millis")
         val LAST_FAILED_AUTH_AT_MILLIS = longPreferencesKey("last_failed_auth_at_millis")
         val OWNER_MATCH_THRESHOLD_PERCENT = intPreferencesKey("owner_match_threshold_percent")
+        val MULTI_FACE_POLICY = stringPreferencesKey("multi_face_policy")
         val HAS_COMPLETED_WALKTHROUGH = booleanPreferencesKey("has_completed_walkthrough")
         val PERMISSION_GRANT_SNAPSHOT_JSON = stringPreferencesKey("permission_grant_snapshot_json")
         val LAST_SPOOFING_ALERT_SIGNATURE = stringPreferencesKey("last_spoofing_alert_signature")
@@ -47,6 +51,9 @@ class SecurityPreferencesDataSource @Inject constructor(
     val preferencesFlow: Flow<SecurityPreferences> = dataStore.data.map { prefs ->
         val themeName = prefs[Keys.THEME_MODE] ?: ThemeMode.DARK.name
         val themeMode = runCatching { ThemeMode.valueOf(themeName) }.getOrDefault(ThemeMode.DARK)
+        val policyName = prefs[Keys.MULTI_FACE_POLICY] ?: MultiFacePolicy.OWNER_PRESENT_WINS.name
+        val multiFacePolicy = runCatching { MultiFacePolicy.valueOf(policyName) }
+            .getOrDefault(MultiFacePolicy.OWNER_PRESENT_WINS)
         SecurityPreferences(
             themeMode = themeMode,
             suspiciousAlertsEnabled = prefs[Keys.SUSPICIOUS_ALERTS_ENABLED] ?: true,
@@ -67,6 +74,7 @@ class SecurityPreferencesDataSource @Inject constructor(
             ownerFaceLastEnrolledAtMillis = prefs[Keys.OWNER_FACE_LAST_ENROLLED_AT_MILLIS],
             lastFailedAuthAtMillis = prefs[Keys.LAST_FAILED_AUTH_AT_MILLIS],
             ownerMatchThresholdPercent = (prefs[Keys.OWNER_MATCH_THRESHOLD_PERCENT] ?: 65).coerceIn(50, 90),
+            multiFacePolicy = multiFacePolicy,
             hasCompletedWalkthrough = prefs[Keys.HAS_COMPLETED_WALKTHROUGH] ?: false,
             permissionGrantSnapshotJson = prefs[Keys.PERMISSION_GRANT_SNAPSHOT_JSON] ?: "",
             lastSpoofingAlertSignature = prefs[Keys.LAST_SPOOFING_ALERT_SIGNATURE] ?: "",
@@ -143,13 +151,21 @@ class SecurityPreferencesDataSource @Inject constructor(
     suspend fun addOwnerFaceTemplate(template: OwnerFaceTemplate) {
         dataStore.edit { prefs ->
             val current = OwnerFaceProfileCodec.decode(prefs[Keys.OWNER_FACE_TEMPLATES_JSON] ?: "")
+            if (FaceSignatureMatcher.findNearDuplicateTemplate(template, current) != null) {
+                return@edit
+            }
             val stepKey = template.qualityMetadata?.angleStepKey.orEmpty()
             val deduplicated = if (stepKey.isNotBlank()) {
                 current.filterNot { it.qualityMetadata?.angleStepKey == stepKey }
             } else {
                 current
             }
-            val updated = (deduplicated + template).takeLast(MAX_OWNER_FACE_TEMPLATES)
+            val updated = (deduplicated + template)
+                .takeLast(MAX_OWNER_FACE_TEMPLATES)
+                .mapIndexed { idx, item ->
+                    val existingMeta = item.qualityMetadata ?: FaceQualityMetadata()
+                    item.copy(qualityMetadata = existingMeta.copy(templateIndex = idx))
+                }
             prefs[Keys.OWNER_FACE_TEMPLATES_JSON] = OwnerFaceProfileCodec.encode(updated)
             prefs[Keys.OWNER_FACE_LAST_ENROLLED_AT_MILLIS] = template.enrolledAtMillis
         }
@@ -159,6 +175,10 @@ class SecurityPreferencesDataSource @Inject constructor(
         dataStore.edit { prefs ->
             val current = OwnerFaceProfileCodec.decode(prefs[Keys.OWNER_FACE_TEMPLATES_JSON] ?: "")
             val updated = current.filterNot { it.id == templateId }
+                .mapIndexed { idx, item ->
+                    val existingMeta = item.qualityMetadata ?: FaceQualityMetadata()
+                    item.copy(qualityMetadata = existingMeta.copy(templateIndex = idx))
+                }
             if (updated.isEmpty()) {
                 prefs.remove(Keys.OWNER_FACE_TEMPLATES_JSON)
                 prefs.remove(Keys.OWNER_FACE_LAST_ENROLLED_AT_MILLIS)
@@ -182,6 +202,10 @@ class SecurityPreferencesDataSource @Inject constructor(
 
     suspend fun setOwnerMatchThresholdPercent(percent: Int) {
         dataStore.edit { it[Keys.OWNER_MATCH_THRESHOLD_PERCENT] = percent.coerceIn(50, 90) }
+    }
+
+    suspend fun setMultiFacePolicy(policy: MultiFacePolicy) {
+        dataStore.edit { it[Keys.MULTI_FACE_POLICY] = policy.name }
     }
 
     suspend fun setHasCompletedWalkthrough(completed: Boolean) {

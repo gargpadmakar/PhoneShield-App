@@ -172,7 +172,7 @@ interface SecurityEventDao {
     @Query(
         """
         SELECT * FROM security_events
-        WHERE eventType IN ('DEVICE_UNLOCK', 'INTRUDER_CAPTURE')
+        WHERE eventType IN ('DEVICE_UNLOCK', 'INTRUDER_CAPTURE', 'OWNER_VERIFIED_WITH_OTHERS')
         ORDER BY timestampMillis DESC
         """
     )

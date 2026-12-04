@@ -135,6 +135,7 @@ class ViewModelUnitTest {
         prefsRepo.setAutoSirenOnFailedAuth(true)
         prefsRepo.setPackageTrusted("com.example.sideload", true)
         prefsRepo.setOwnerMatchThresholdPercent(80)
+        prefsRepo.setMultiFacePolicy(com.padmakar.phonesehield.core.camera.MultiFacePolicy.STRICT_ALL_MUST_BE_OWNER)
         prefsRepo.setHasCompletedWalkthrough(true)
         prefsRepo.setPermissionMonitorState("{\"com.demo\":[\"LOCATION\"]}", "CAPABLE|false|com.demo")
 
@@ -149,6 +150,7 @@ class ViewModelUnitTest {
         assertEquals(true, updated.autoSirenOnFailedAuth)
         assertEquals(setOf("com.example.sideload"), updated.trustedPackages)
         assertEquals(80, updated.ownerMatchThresholdPercent)
+        assertEquals(com.padmakar.phonesehield.core.camera.MultiFacePolicy.STRICT_ALL_MUST_BE_OWNER, updated.multiFacePolicy)
         assertEquals(true, updated.hasCompletedWalkthrough)
         assertEquals("{\"com.demo\":[\"LOCATION\"]}", updated.permissionGrantSnapshotJson)
         assertEquals("CAPABLE|false|com.demo", updated.lastSpoofingAlertSignature)
@@ -165,6 +167,7 @@ class ViewModelUnitTest {
         assertEquals(false, reset.autoSirenOnFailedAuth)
         assertEquals(emptySet<String>(), reset.trustedPackages)
         assertEquals(65, reset.ownerMatchThresholdPercent)
+        assertEquals(com.padmakar.phonesehield.core.camera.MultiFacePolicy.OWNER_PRESENT_WINS, reset.multiFacePolicy)
         assertEquals(false, reset.hasCompletedWalkthrough)
         assertEquals("", reset.permissionGrantSnapshotJson)
         assertEquals("", reset.lastSpoofingAlertSignature)

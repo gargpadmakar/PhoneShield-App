@@ -558,119 +558,259 @@ class UnlockMonitoringCoordinator @Inject constructor(
             FaceSignatureMatcher.MAX_MATCH_THRESHOLD_PERCENT,
         )
         val threshold = thresholdPercent / 100f
-        val verifiedByPath = linkedMapOf<String, OwnerVerificationOutcome>()
+        val policy = prefs.multiFacePolicy
 
-        when (
-            val burstResult = capturer.captureFrontPhotoBurst(
-                createOutputFile = environment::createCaptureFile,
-                maxFrames = BURST_MAX_FRAMES,
-                intervalMillis = BURST_INTERVAL_MILLIS,
-                shouldStopAfterFrame = { path ->
-                    val frameOutcome = ownerFaceVerifier.verifyCapturedPhoto(path, ownerTemplates, threshold)
-                    verifiedByPath[path] = frameOutcome
-                    frameOutcome is OwnerVerificationOutcome.OwnerMatched
-                },
-            )
-        ) {
-            is UnlockBurstCaptureResult.Captured -> {
-                val allPaths = burstResult.filePaths
-                val frameOutcomes = allPaths.map { path ->
-                    val outcome = verifiedByPath[path]
-                        ?: ownerFaceVerifier.verifyCapturedPhoto(path, ownerTemplates, threshold)
-                    path to outcome
-                }
-                val (pooledOutcome, selectedPath) = FaceSignatureMatcher.poolBurstVerificationOutcomes(
-                    frameOutcomes = frameOutcomes,
-                    threshold = threshold,
+        var attempts = 0
+        var totalFramesEvaluated = 0
+        var resolvedOutcome: OwnerVerificationOutcome? = null
+        var resolvedSelectedPath: String? = null
+        var resolvedBurstPaths: List<String> = emptyList()
+        var pendingNearMiss: Pair<OwnerVerificationOutcome.StrangerDetected, String>? = null
+        var lastBurstError: UnlockBurstCaptureResult? = null
+
+        try {
+            while (attempts <= MAX_VERIFICATION_BURST_RETRIES) {
+                val verifiedByPath = linkedMapOf<String, OwnerVerificationOutcome>()
+                val burstResult = capturer.captureFrontPhotoBurst(
+                    createOutputFile = environment::createCaptureFile,
+                    maxFrames = BURST_MAX_FRAMES,
+                    intervalMillis = BURST_INTERVAL_MILLIS,
+                    shouldStopAfterFrame = { path ->
+                        val frameOutcome = ownerFaceVerifier.verifyCapturedPhoto(
+                            filePath = path,
+                            templates = ownerTemplates,
+                            threshold = threshold,
+                            policy = policy,
+                        )
+                        verifiedByPath[path] = frameOutcome
+                        when (policy) {
+                            MultiFacePolicy.OWNER_PRESENT_WINS ->
+                                frameOutcome is OwnerVerificationOutcome.OwnerMatched
+                            MultiFacePolicy.STRICT_ALL_MUST_BE_OWNER ->
+                                frameOutcome is OwnerVerificationOutcome.StrangerDetected &&
+                                    frameOutcome.ownerPresentInStrictMode
+                        }
+                    },
                 )
 
-                when (pooledOutcome) {
-                    is OwnerVerificationOutcome.OwnerMatched -> {
-                        allPaths.forEach { environment.deleteFileIfExists(it) }
-                        if (hasRecentFailedAuth) {
-                            preferencesRepository.setLastFailedAuthAtMillis(0L)
+                when (burstResult) {
+                    is UnlockBurstCaptureResult.Captured -> {
+                        val allPaths = burstResult.filePaths
+                        val frameOutcomes = allPaths.map { path ->
+                            val outcome = verifiedByPath[path]
+                                ?: ownerFaceVerifier.verifyCapturedPhoto(
+                                    filePath = path,
+                                    templates = ownerTemplates,
+                                    threshold = threshold,
+                                    policy = policy,
+                                )
+                            path to outcome
                         }
-                        val scorePct = (pooledOutcome.bestScore * 100f).toInt().coerceIn(0, 100)
+                        totalFramesEvaluated += frameOutcomes.size
+
+                        val (pooledOutcome, selectedPath) = FaceSignatureMatcher.poolBurstVerificationOutcomes(
+                            frameOutcomes = frameOutcomes,
+                            threshold = threshold,
+                            policy = policy,
+                        )
+
+                        val isNearThresholdMiss = pooledOutcome is OwnerVerificationOutcome.StrangerDetected &&
+                            !pooledOutcome.ownerPresentInStrictMode &&
+                            pooledOutcome.bestScore >= (threshold - NEAR_THRESHOLD_RETRY_MARGIN).coerceAtLeast(0f)
+
+                        val canRetry = attempts < MAX_VERIFICATION_BURST_RETRIES &&
+                            (pooledOutcome is OwnerVerificationOutcome.NoClearFaceDetected || isNearThresholdMiss)
+
+                        if (canRetry) {
+                            if (pooledOutcome is OwnerVerificationOutcome.StrangerDetected && selectedPath != null) {
+                                val prev = pendingNearMiss
+                                if (prev == null || pooledOutcome.bestScore > prev.first.bestScore) {
+                                    prev?.second?.let { environment.deleteFileIfExists(it) }
+                                    pendingNearMiss = pooledOutcome to selectedPath
+                                    allPaths.filterNot { it == selectedPath }.forEach {
+                                        environment.deleteFileIfExists(it)
+                                    }
+                                } else {
+                                    allPaths.forEach { environment.deleteFileIfExists(it) }
+                                }
+                            } else {
+                                allPaths.forEach { environment.deleteFileIfExists(it) }
+                            }
+                            attempts++
+                            delay(BURST_RETRY_DELAY_MILLIS)
+                            continue
+                        }
+
+                        if (pooledOutcome is OwnerVerificationOutcome.NoClearFaceDetected && pendingNearMiss != null) {
+                            allPaths.forEach { environment.deleteFileIfExists(it) }
+                            resolvedOutcome = pendingNearMiss.first
+                            resolvedSelectedPath = pendingNearMiss.second
+                            resolvedBurstPaths = listOf(pendingNearMiss.second)
+                            pendingNearMiss = null
+                        } else if (pooledOutcome is OwnerVerificationOutcome.StrangerDetected &&
+                            pendingNearMiss != null &&
+                            pendingNearMiss.first.bestScore > pooledOutcome.bestScore
+                        ) {
+                            allPaths.forEach { environment.deleteFileIfExists(it) }
+                            resolvedOutcome = pendingNearMiss.first
+                            resolvedSelectedPath = pendingNearMiss.second
+                            resolvedBurstPaths = listOf(pendingNearMiss.second)
+                            pendingNearMiss = null
+                        } else {
+                            resolvedOutcome = pooledOutcome
+                            resolvedSelectedPath = selectedPath
+                            resolvedBurstPaths = allPaths
+                        }
+                        break
+                    }
+
+                    is UnlockBurstCaptureResult.Unavailable,
+                    is UnlockBurstCaptureResult.Failed -> {
+                        lastBurstError = burstResult
+                        break
+                    }
+                }
+            }
+
+            if (resolvedOutcome == null) {
+                val priorNear = pendingNearMiss
+                if (priorNear != null) {
+                    resolvedOutcome = priorNear.first
+                    resolvedSelectedPath = priorNear.second
+                    resolvedBurstPaths = listOf(priorNear.second)
+                    pendingNearMiss = null
+                } else {
+                    return@withLock when (val failure = lastBurstError) {
+                        is UnlockBurstCaptureResult.Unavailable -> recordNonCapturedUnlock(
+                            timestampMillis = timestampMillis,
+                            status = CaptureStatus.PHOTO_UNAVAILABLE,
+                            reason = failure.reason,
+                        )
+                        is UnlockBurstCaptureResult.Failed -> recordNonCapturedUnlock(
+                            timestampMillis = timestampMillis,
+                            status = CaptureStatus.FAILED,
+                            reason = failure.reason,
+                        )
+                        else -> recordNonCapturedUnlock(
+                            timestampMillis = timestampMillis,
+                            status = CaptureStatus.PHOTO_UNAVAILABLE,
+                            reason = "No clear face detected across unlock verification retries.",
+                        )
+                    }
+                }
+            }
+
+            // Clean up any held near-miss file if current burst reached a definitive conclusion
+            pendingNearMiss?.second?.let { heldPath ->
+                if (heldPath != resolvedSelectedPath) {
+                    environment.deleteFileIfExists(heldPath)
+                }
+            }
+
+            val finalOutcome = resolvedOutcome
+            val allPaths = resolvedBurstPaths
+            val framesCount = totalFramesEvaluated.coerceAtLeast(allPaths.size)
+
+            when (finalOutcome) {
+                is OwnerVerificationOutcome.OwnerMatched -> {
+                    allPaths.forEach { environment.deleteFileIfExists(it) }
+                    if (hasRecentFailedAuth) {
+                        preferencesRepository.setLastFailedAuthAtMillis(0L)
+                    }
+                    val scorePct = (finalOutcome.bestScore * 100f).toInt().coerceIn(0, 100)
+                    val othersCount = finalOutcome.additionalUnknownFacesCount.coerceAtLeast(0)
+                    if (othersCount > 0) {
+                        val infoNote = "additionalUnknownFacesCount=$othersCount; ownerScore=$scorePct%; threshold=$thresholdPercent%; frames=$framesCount; policy=${policy.name}"
+                        recordInformationalUnlockEvent(
+                            timestampMillis = timestampMillis,
+                            eventType = EventType.OWNER_VERIFIED_WITH_OTHERS,
+                            status = CaptureStatus.SKIPPED,
+                            title = "Owner Verified (With $othersCount Other${if (othersCount == 1) "" else "s"})",
+                            description = "Enrolled owner face recognized ($scorePct% ≥ $thresholdPercent% threshold) alongside $othersCount unrecognized clear face(s). Unlock permitted under ${policy.label}; no intruder photo saved.",
+                            reason = infoNote,
+                        )
+                    } else {
                         recordNonCapturedUnlock(
                             timestampMillis = timestampMillis,
                             status = CaptureStatus.SKIPPED,
                             title = "Owner Unlock Verified",
-                            description = "Enrolled owner face recognized ($scorePct% ML accuracy ≥ $thresholdPercent% threshold across ${frameOutcomes.size} frame(s)). Intruder alert and vault photo were suppressed.",
-                            reason = "Owner recognized ($scorePct% ≥ $thresholdPercent% accuracy across ${frameOutcomes.size} frame(s)) — alert suppressed.",
-                        )
-                    }
-
-                    is OwnerVerificationOutcome.StrangerDetected -> {
-                        val keepPath = selectedPath ?: allPaths.first()
-                        allPaths.filterNot { it == keepPath }.forEach { environment.deleteFileIfExists(it) }
-                        if (hasRecentFailedAuth) {
-                            preferencesRepository.setLastFailedAuthAtMillis(0L)
-                        }
-                        val scorePct = (pooledOutcome.bestScore * 100f).toInt().coerceIn(0, 100)
-                        saveVaultPhotoEvent(
-                            filePath = keepPath,
-                            timestampMillis = timestampMillis,
-                            title = "Stranger Unlock Detected",
-                            description = "Device unlocked by an unrecognized face ($scorePct% best ML match across ${frameOutcomes.size} burst frame(s) < $thresholdPercent% accuracy threshold).",
-                            eventType = EventType.INTRUDER_CAPTURE,
-                            severity = EventSeverity.HIGH,
-                            triggerReason = "Stranger Unlock ($scorePct% ML match < $thresholdPercent%)",
-                            failedAttemptsCount = if (hasRecentFailedAuth) 1 else 0,
-                            metadataNote = "ML Face Accuracy: $scorePct% (Required: $thresholdPercent% • Burst: ${frameOutcomes.size} frames)",
-                            notifyUser = true,
-                            prefs = prefs,
-                        )
-                    }
-
-                    OwnerVerificationOutcome.NoClearFaceDetected -> {
-                        // Covered-camera or pitch-dark burst: do NOT falsely flag an intruder photo.
-                        allPaths.forEach { environment.deleteFileIfExists(it) }
-                        if (hasRecentFailedAuth) {
-                            preferencesRepository.setLastFailedAuthAtMillis(0L)
-                            recordNonCapturedUnlock(
-                                timestampMillis = timestampMillis,
-                                status = CaptureStatus.PHOTO_UNAVAILABLE,
-                                title = "Unlock After Failed Auth (Face Unclear)",
-                                description = "Device unlocked after failed authentication, but camera was covered or too dark to detect a clear face across ${frameOutcomes.size} frame(s).",
-                                reason = "PHOTO_UNAVAILABLE: No clear face visible across ${frameOutcomes.size} burst frame(s) (camera covered or too dark).",
-                            )
-                        } else {
-                            recordNonCapturedUnlock(
-                                timestampMillis = timestampMillis,
-                                status = CaptureStatus.SKIPPED,
-                                title = "Device Unlocked (Owner Mode)",
-                                description = "Clean unlock with no clear face visible across ${frameOutcomes.size} burst frame(s) (covered lens or low light). Intruder alert suppressed.",
-                                reason = "No clear face visible across ${frameOutcomes.size} frame(s) — skipped without false intruder alert.",
-                            )
-                        }
-                    }
-
-                    OwnerVerificationOutcome.NoProfileEnrolled -> {
-                        allPaths.forEach { environment.deleteFileIfExists(it) }
-                        recordNonCapturedUnlock(
-                            timestampMillis = timestampMillis,
-                            status = CaptureStatus.SKIPPED,
-                            reason = "No owner face templates available during verification.",
+                            description = "Enrolled owner face recognized ($scorePct% ML accuracy ≥ $thresholdPercent% threshold across $framesCount frame(s)). Intruder alert and vault photo were suppressed.",
+                            reason = "Owner recognized ($scorePct% ≥ $thresholdPercent% accuracy across $framesCount frame(s)) — alert suppressed.",
                         )
                     }
                 }
-            }
 
-            is UnlockBurstCaptureResult.Unavailable -> {
-                recordNonCapturedUnlock(
-                    timestampMillis = timestampMillis,
-                    status = CaptureStatus.PHOTO_UNAVAILABLE,
-                    reason = burstResult.reason,
-                )
-            }
+                is OwnerVerificationOutcome.StrangerDetected -> {
+                    val keepPath = resolvedSelectedPath ?: allPaths.first()
+                    allPaths.filterNot { it == keepPath }.forEach { environment.deleteFileIfExists(it) }
+                    if (hasRecentFailedAuth) {
+                        preferencesRepository.setLastFailedAuthAtMillis(0L)
+                    }
+                    val scorePct = (finalOutcome.bestScore * 100f).toInt().coerceIn(0, 100)
+                    val strictSuffix = if (finalOutcome.ownerPresentInStrictMode) {
+                        " • Strict Policy: ${finalOutcome.unknownFacesCount} unrecognized face(s) in frame"
+                    } else {
+                        ""
+                    }
+                    saveVaultPhotoEvent(
+                        filePath = keepPath,
+                        timestampMillis = timestampMillis,
+                        title = if (finalOutcome.ownerPresentInStrictMode) {
+                            "Unrecognized Person Near Owner"
+                        } else {
+                            "Stranger Unlock Detected"
+                        },
+                        description = if (finalOutcome.ownerPresentInStrictMode) {
+                            "Strict multi-face policy detected ${finalOutcome.unknownFacesCount} unrecognized face(s) alongside the owner ($scorePct% < $thresholdPercent% threshold)."
+                        } else {
+                            "Device unlocked by an unrecognized face ($scorePct% best ML match across $framesCount burst frame(s) < $thresholdPercent% accuracy threshold)."
+                        },
+                        eventType = EventType.INTRUDER_CAPTURE,
+                        severity = EventSeverity.HIGH,
+                        triggerReason = "Stranger Unlock ($scorePct% ML match < $thresholdPercent%$strictSuffix)",
+                        failedAttemptsCount = if (hasRecentFailedAuth) 1 else 0,
+                        metadataNote = "ML Face Accuracy: $scorePct% (Required: $thresholdPercent% • Frames: $framesCount$strictSuffix)",
+                        notifyUser = true,
+                        prefs = prefs,
+                    )
+                }
 
-            is UnlockBurstCaptureResult.Failed -> {
-                recordNonCapturedUnlock(
-                    timestampMillis = timestampMillis,
-                    status = CaptureStatus.FAILED,
-                    reason = burstResult.reason,
-                )
+                OwnerVerificationOutcome.NoClearFaceDetected -> {
+                    // Covered-camera, pitch-dark, or <15% background-only burst: NEVER falsely flag intruder.
+                    allPaths.forEach { environment.deleteFileIfExists(it) }
+                    if (hasRecentFailedAuth) {
+                        preferencesRepository.setLastFailedAuthAtMillis(0L)
+                        recordNonCapturedUnlock(
+                            timestampMillis = timestampMillis,
+                            status = CaptureStatus.PHOTO_UNAVAILABLE,
+                            title = "Unlock After Failed Auth (Face Unclear)",
+                            description = "Device unlocked after failed authentication, but camera was covered or too dark to detect a clear face across $framesCount frame(s).",
+                            reason = "PHOTO_UNAVAILABLE: No clear face visible across $framesCount frame(s) (camera covered, blurry, or too dark).",
+                        )
+                    } else {
+                        recordNonCapturedUnlock(
+                            timestampMillis = timestampMillis,
+                            status = CaptureStatus.SKIPPED,
+                            title = "Device Unlocked (Owner Mode)",
+                            description = "Clean unlock with no clear face visible across $framesCount frame(s) (covered lens or low light). Intruder alert suppressed.",
+                            reason = "No clear face visible across $framesCount frame(s) — skipped without false intruder alert.",
+                        )
+                    }
+                }
+
+                OwnerVerificationOutcome.NoProfileEnrolled -> {
+                    allPaths.forEach { environment.deleteFileIfExists(it) }
+                    recordNonCapturedUnlock(
+                        timestampMillis = timestampMillis,
+                        status = CaptureStatus.SKIPPED,
+                        reason = "No owner face templates available during verification.",
+                    )
+                }
             }
+        } catch (t: Throwable) {
+            pendingNearMiss?.second?.let { environment.deleteFileIfExists(it) }
+            resolvedBurstPaths.forEach { environment.deleteFileIfExists(it) }
+            throw t
         }
     }
 
@@ -721,17 +861,18 @@ class UnlockMonitoringCoordinator @Inject constructor(
         return event.copy(id = eventId, relatedPhotoId = photoId)
     }
 
-    private suspend fun recordNonCapturedUnlock(
+    private suspend fun recordInformationalUnlockEvent(
         timestampMillis: Long,
+        eventType: EventType,
         status: CaptureStatus,
+        title: String,
+        description: String,
         reason: String,
-        title: String = "Device Unlocked",
-        description: String = "User completed keyguard unlock (ACTION_USER_PRESENT). Photo status: ${status.displayName}.",
     ): SecurityEvent {
         val event = SecurityEvent(
             title = title,
             description = description,
-            eventType = EventType.DEVICE_UNLOCK,
+            eventType = eventType,
             detectionMethod = DetectionMethod.DETECTED,
             severity = EventSeverity.INFO,
             sourceModule = "ScreenAndUnlockReceiver",
@@ -744,6 +885,21 @@ class UnlockMonitoringCoordinator @Inject constructor(
         val id = securityRepository.recordSecurityEvent(event)
         return event.copy(id = id)
     }
+
+    private suspend fun recordNonCapturedUnlock(
+        timestampMillis: Long,
+        status: CaptureStatus,
+        reason: String,
+        title: String = "Device Unlocked",
+        description: String = "User completed keyguard unlock (ACTION_USER_PRESENT). Photo status: ${status.displayName}.",
+    ): SecurityEvent = recordInformationalUnlockEvent(
+        timestampMillis = timestampMillis,
+        eventType = EventType.DEVICE_UNLOCK,
+        status = status,
+        title = title,
+        description = description,
+        reason = reason,
+    )
 
     private suspend fun waitUntilKeyguardSettlesLocked(): Boolean {
         if (!environment.isKeyguardLocked()) return false
@@ -759,6 +915,7 @@ class UnlockMonitoringCoordinator @Inject constructor(
             filePath: String,
             templates: List<OwnerFaceTemplate>,
             threshold: Float,
+            policy: MultiFacePolicy,
         ): OwnerVerificationOutcome = OwnerVerificationOutcome.NoProfileEnrolled
 
         override suspend fun extractFaceTemplate(
@@ -778,5 +935,8 @@ class UnlockMonitoringCoordinator @Inject constructor(
         const val FAILED_AUTH_SUSPICIOUS_WINDOW_MILLIS = 120_000L
         const val BURST_MAX_FRAMES = 3
         const val BURST_INTERVAL_MILLIS = 250L
+        const val MAX_VERIFICATION_BURST_RETRIES = 2
+        const val BURST_RETRY_DELAY_MILLIS = 180L
+        const val NEAR_THRESHOLD_RETRY_MARGIN = 0.08f
     }
 }

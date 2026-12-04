@@ -1,5 +1,6 @@
 package com.padmakar.phonesehield.domain.repository
 
+import com.padmakar.phonesehield.core.camera.MultiFacePolicy
 import com.padmakar.phonesehield.core.camera.OwnerFaceTemplate
 import com.padmakar.phonesehield.domain.model.SecurityPreferences
 import com.padmakar.phonesehield.domain.model.ThemeMode
@@ -47,6 +48,8 @@ interface PreferencesRepository {
     suspend fun setLastFailedAuthAtMillis(timestampMillis: Long)
 
     suspend fun setOwnerMatchThresholdPercent(percent: Int)
+
+    suspend fun setMultiFacePolicy(policy: MultiFacePolicy) {}
 
     suspend fun setHasCompletedWalkthrough(completed: Boolean) {}
 
