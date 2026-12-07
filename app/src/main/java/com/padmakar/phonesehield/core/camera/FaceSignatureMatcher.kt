@@ -388,8 +388,8 @@ object FaceSignatureMatcher {
     const val MIN_VERIFICATION_FACE_WIDTH_RATIO = 0.15f
     const val MAX_VERIFICATION_YAW_DEGREES = 55f
     const val MAX_VERIFICATION_ROLL_DEGREES = 50f
-    const val MIN_CLEAR_FACE_CONTRAST = 0.022f
-    const val MIN_CLEAR_FACE_SHARPNESS = 0.008f
+    const val MIN_CLEAR_FACE_CONTRAST = 0.018f
+    const val MIN_CLEAR_FACE_SHARPNESS = 0.004f
     const val MIN_CLEAR_FACE_LUMA = 0.045f
     const val MAX_CLEAR_FACE_LUMA = 0.955f
     const val NEAR_DUPLICATE_SIMILARITY_THRESHOLD = 0.965f

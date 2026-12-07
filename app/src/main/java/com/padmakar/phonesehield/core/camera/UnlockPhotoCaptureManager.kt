@@ -133,7 +133,7 @@ class CameraXUnlockPhotoCapturer @Inject constructor(
             retries < MAX_TRANSIENT_RETRIES
         ) {
             retries++
-            delay(350L)
+            delay(500L)
             attempt = captureSingleAttempt(outputFile)
         }
         return attempt
@@ -163,7 +163,7 @@ class CameraXUnlockPhotoCapturer @Inject constructor(
             retries < MAX_TRANSIENT_RETRIES
         ) {
             retries++
-            delay(400L)
+            delay(500L)
             attempt = captureBurstAttempt(
                 createOutputFile = createOutputFile,
                 maxFrames = targetFrames,
@@ -180,8 +180,12 @@ class CameraXUnlockPhotoCapturer @Inject constructor(
             lower.contains("closed") ||
             lower.contains("preempted") ||
             lower.contains("in use") ||
+            lower.contains("busy") ||
+            lower.contains("disconnected") ||
+            lower.contains("not bound") ||
             lower.contains("timed out") ||
             lower.contains("capture failed") ||
+            lower.contains("capture error") ||
             lower.contains("unavailable in current os state")
     }
 
@@ -343,7 +347,7 @@ class CameraXUnlockPhotoCapturer @Inject constructor(
     }
 
     private companion object {
-        const val MAX_TRANSIENT_RETRIES = 2
+        const val MAX_TRANSIENT_RETRIES = 3
     }
 
     private suspend fun awaitCameraProvider(): ProcessCameraProvider =
@@ -2059,7 +2063,7 @@ class UnlockMonitoringCoordinator @Inject constructor(
 
     private suspend fun waitUntilKeyguardSettlesLocked(): Boolean {
         if (!environment.isKeyguardLocked()) return false
-        repeat(6) {
+        repeat(10) {
             delay(150L)
             if (!environment.isKeyguardLocked()) return false
         }

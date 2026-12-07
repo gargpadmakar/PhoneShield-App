@@ -69,7 +69,7 @@ class AndroidOwnerFaceRecognizer @Inject constructor(
             .setLandmarkMode(FaceDetectorOptions.LANDMARK_MODE_ALL)
             .setContourMode(FaceDetectorOptions.CONTOUR_MODE_NONE)
             .setClassificationMode(FaceDetectorOptions.CLASSIFICATION_MODE_ALL)
-            .setMinFaceSize(0.15f)
+            .setMinFaceSize(0.12f)
             .build()
         FaceDetection.getClient(options)
     }
