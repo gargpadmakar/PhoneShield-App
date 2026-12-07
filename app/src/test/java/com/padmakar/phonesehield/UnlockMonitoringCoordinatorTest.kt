@@ -11,6 +11,7 @@ import com.padmakar.phonesehield.core.camera.UnlockCaptureAttemptResult
 import com.padmakar.phonesehield.core.camera.UnlockCaptureEnvironment
 import com.padmakar.phonesehield.core.camera.UnlockMonitoringCoordinator
 import com.padmakar.phonesehield.core.camera.UnlockPhotoCapturer
+import com.padmakar.phonesehield.core.security.DeviceTamperPosture
 import com.padmakar.phonesehield.domain.model.CaptureStatus
 import com.padmakar.phonesehield.domain.model.EventSeverity
 import com.padmakar.phonesehield.domain.model.EventType
@@ -41,12 +42,14 @@ class UnlockMonitoringCoordinatorTest {
             hasNotificationPermission = true,
         ),
         var keyguardLocked: Boolean = false,
+        var tamperPosture: DeviceTamperPosture = DeviceTamperPosture(),
     ) : UnlockCaptureEnvironment {
         val deletedPaths = mutableListOf<String>()
         private var counter = 0
 
         override fun getPermissionSnapshot(): PermissionReadinessSnapshot = currentSnapshot
         override fun isKeyguardLocked(): Boolean = keyguardLocked
+        override suspend fun inspectTamperPosture(): DeviceTamperPosture = tamperPosture
         override fun createCaptureFile(): File {
             counter++
             return tempFolder.newFile("unlock_$counter.jpg")
@@ -122,12 +125,18 @@ class UnlockMonitoringCoordinatorTest {
     private class RecordingAlertNotifier : UnlockAlertNotifier {
         val alerts = mutableListOf<Pair<String, String>>()
         val alarms = mutableListOf<String>()
+        var ownerStopCount = 0
+
         override fun notifyStrangerUnlock(title: String, body: String) {
             alerts.add(title to body)
         }
 
         override fun triggerStrangerAlarm(reason: String) {
             alarms.add(reason)
+        }
+
+        override fun stopAlarmOnOwnerVerified() {
+            ownerStopCount++
         }
     }
 
@@ -932,9 +941,180 @@ class UnlockMonitoringCoordinatorTest {
 
         coordinator.handleDeviceUnlock(timestampMillis = 100_000L, isCameraFgsEligible = true)
         assertEquals(0, notifier.alarms.size)
+        assertEquals(1, notifier.ownerStopCount)
 
         currentOutcome = OwnerVerificationOutcome.NoClearFaceDetected
         coordinator.handleDeviceUnlock(timestampMillis = 200_000L, isCameraFgsEligible = true)
         assertEquals(0, notifier.alarms.size)
+    }
+
+    @Test
+    fun `unlock with camera obstructed saves vault photo, raises HIGH alert, and sounds alarm`() = runTest {
+        val securityRepo = FakeSecurityRepository()
+        val prefsRepo = FakePreferencesRepository().apply {
+            setUnlockPhotoMonitoringEnabled(true)
+            setIntruderCaptureConsent(true)
+            setAntiTamperOnCoverOrFlipEnabled(true)
+            setAutoSirenOnStrangerDetected(true)
+            addOwnerFaceTemplate(sampleTemplate("owner-1"))
+        }
+        val env = FakeCaptureEnvironment(tempFolder)
+        val capturer = FakePhotoCapturer()
+        val verifier = FakeOwnerFaceVerifier { _, _, _ ->
+            OwnerVerificationOutcome.CameraObstructed(
+                reason = "Close-up hand/finger obstruction detected over front camera lens.",
+                isDarkCovered = false,
+            )
+        }
+        val notifier = RecordingAlertNotifier()
+        val coordinator = UnlockMonitoringCoordinator(
+            securityRepository = securityRepo,
+            preferencesRepository = prefsRepo,
+            environment = env,
+            capturer = capturer,
+            ownerFaceVerifier = verifier,
+            alertNotifier = notifier,
+        )
+
+        val event = coordinator.handleDeviceUnlock(timestampMillis = 150_000L, isCameraFgsEligible = true)
+        assertEquals(EventType.INTRUDER_CAPTURE, event.eventType)
+        assertEquals(EventSeverity.HIGH, event.severity)
+        assertEquals(CaptureStatus.CAPTURED, event.captureStatus)
+        assertNotNull(event.photoPath)
+        assertEquals(1, notifier.alarms.size)
+        assertEquals(1, notifier.alerts.size)
+        assertTrue(event.title.contains("Covered", ignoreCase = true))
+    }
+
+    @Test
+    fun `unlock while device flipped face-down or upside-down triggers tamper intruder alarm even without camera`() = runTest {
+        val securityRepo = FakeSecurityRepository()
+        val prefsRepo = FakePreferencesRepository().apply {
+            setUnlockPhotoMonitoringEnabled(true)
+            setIntruderCaptureConsent(true)
+            setAntiTamperOnCoverOrFlipEnabled(true)
+            setAutoSirenOnStrangerDetected(true)
+        }
+        val env = FakeCaptureEnvironment(
+            tempFolder = tempFolder,
+            currentSnapshot = PermissionReadinessSnapshot(
+                hasCameraPermission = false,
+                hasCameraHardware = true,
+                hasFrontCamera = true,
+            ),
+            tamperPosture = DeviceTamperPosture(isFaceDown = true, isProximityCovered = true),
+        )
+        val capturer = FakePhotoCapturer()
+        val notifier = RecordingAlertNotifier()
+        val coordinator = UnlockMonitoringCoordinator(
+            securityRepository = securityRepo,
+            preferencesRepository = prefsRepo,
+            environment = env,
+            capturer = capturer,
+            alertNotifier = notifier,
+        )
+
+        val event = coordinator.handleDeviceUnlock(timestampMillis = 160_000L, isCameraFgsEligible = true)
+        assertEquals(EventType.INTRUDER_CAPTURE, event.eventType)
+        assertEquals(EventSeverity.HIGH, event.severity)
+        assertEquals(1, notifier.alarms.size)
+        assertEquals(1, notifier.alerts.size)
+        assertTrue(event.description.contains("face-down", ignoreCase = true))
+    }
+
+    @Test
+    fun `unlock with strictOwnerFaceRequiredEnabled and NoClearFaceDetected triggers siren and intruder alert`() = runTest {
+        val securityRepo = FakeSecurityRepository()
+        val prefsRepo = FakePreferencesRepository().apply {
+            setUnlockPhotoMonitoringEnabled(true)
+            setIntruderCaptureConsent(true)
+            setStrictOwnerFaceRequiredEnabled(true)
+            setAutoSirenOnStrangerDetected(true)
+            addOwnerFaceTemplate(sampleTemplate("owner-1"))
+        }
+        val env = FakeCaptureEnvironment(tempFolder)
+        val capturer = FakePhotoCapturer()
+        val verifier = FakeOwnerFaceVerifier { _, _, _ -> OwnerVerificationOutcome.NoClearFaceDetected }
+        val notifier = RecordingAlertNotifier()
+        val coordinator = UnlockMonitoringCoordinator(
+            securityRepository = securityRepo,
+            preferencesRepository = prefsRepo,
+            environment = env,
+            capturer = capturer,
+            ownerFaceVerifier = verifier,
+            alertNotifier = notifier,
+        )
+
+        val event = coordinator.handleDeviceUnlock(timestampMillis = 170_000L, isCameraFgsEligible = true)
+        assertEquals(EventType.INTRUDER_CAPTURE, event.eventType)
+        assertEquals(EventSeverity.HIGH, event.severity)
+        assertEquals(CaptureStatus.CAPTURED, event.captureStatus)
+        assertEquals(1, notifier.alarms.size)
+        assertEquals(1, notifier.alerts.size)
+    }
+
+    @Test
+    fun `smart charger guard stays silent when unlocked owner unplugs or owner face matches, and sounds siren for intruders`() = runTest {
+        val securityRepo = FakeSecurityRepository()
+        val prefsRepo = FakePreferencesRepository().apply {
+            setChargerUnplugAlertEnabled(true)
+            setIntruderCaptureConsent(true)
+            setAutoSirenOnStrangerDetected(true)
+            addOwnerFaceTemplate(sampleTemplate("owner-1"))
+        }
+        val env = FakeCaptureEnvironment(tempFolder, keyguardLocked = false)
+        val capturer = FakePhotoCapturer()
+        var currentOutcome: OwnerVerificationOutcome = OwnerVerificationOutcome.OwnerMatched(
+            bestScore = 0.85f,
+            matchedTemplateId = "owner-1",
+            thresholdUsed = 0.65f,
+        )
+        val verifier = FakeOwnerFaceVerifier { _, _, _ -> currentOutcome }
+        val notifier = RecordingAlertNotifier()
+        val coordinator = UnlockMonitoringCoordinator(
+            securityRepository = securityRepo,
+            preferencesRepository = prefsRepo,
+            environment = env,
+            capturer = capturer,
+            ownerFaceVerifier = verifier,
+            alertNotifier = notifier,
+        )
+
+        // 1. Locked device, but Owner Face verified -> silent + stops alarm
+        env.keyguardLocked = true
+        val ownerVerifiedUnplug = coordinator.handleChargerDisconnected(timestampMillis = 200_000L, isCameraFgsEligible = true)
+        assertEquals(EventSeverity.INFO, ownerVerifiedUnplug?.severity)
+        assertEquals(0, notifier.alarms.size)
+        assertEquals(1, notifier.ownerStopCount)
+
+        // 2. Unlocked device, normal posture, camera unavailable -> owner session stays silent
+        env.keyguardLocked = false
+        val unlockedOwnerUnplug = coordinator.handleChargerDisconnected(timestampMillis = 210_000L, isCameraFgsEligible = false)
+        assertEquals(EventSeverity.INFO, unlockedOwnerUnplug?.severity)
+        assertEquals(0, notifier.alarms.size)
+
+        // 3. Stranger face detected during charger unplug -> saves photo + sounds siren
+        currentOutcome = OwnerVerificationOutcome.StrangerDetected(bestScore = 0.25f, facesDetected = 1, thresholdUsed = 0.65f)
+        val strangerUnplug = coordinator.handleChargerDisconnected(timestampMillis = 220_000L, isCameraFgsEligible = true)
+        assertEquals(EventSeverity.HIGH, strangerUnplug?.severity)
+        assertEquals(CaptureStatus.CAPTURED, strangerUnplug?.captureStatus)
+        assertNotNull(strangerUnplug?.photoPath)
+        assertEquals(1, notifier.alarms.size)
+        assertEquals(1, notifier.alerts.size)
+
+        // 4. Device locked & camera FGS ineligible -> locked charger unplug sounds siren
+        env.keyguardLocked = true
+        val lockedUnplug = coordinator.handleChargerDisconnected(timestampMillis = 230_000L, isCameraFgsEligible = false)
+        assertEquals(EventSeverity.HIGH, lockedUnplug?.severity)
+        assertEquals(2, notifier.alarms.size)
+        assertEquals(2, notifier.alerts.size)
+
+        // 5. Device unlocked, but flipped upside-down (tampered posture) -> treats as tamper unplug & sounds siren
+        env.keyguardLocked = false
+        env.tamperPosture = DeviceTamperPosture(isUpsideDown = true)
+        val tamperedUnplug = coordinator.handleChargerDisconnected(timestampMillis = 240_000L, isCameraFgsEligible = false)
+        assertEquals(EventSeverity.HIGH, tamperedUnplug?.severity)
+        assertEquals(3, notifier.alarms.size)
+        assertEquals(3, notifier.alerts.size)
     }
 }

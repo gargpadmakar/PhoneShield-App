@@ -724,10 +724,30 @@ fun SettingsScreen(
 
                 SettingsSwitchRow(
                     title = "Charger Unplug Guard",
-                    subtitle = "Log high-severity event, alert, and sound anti-theft siren if charger is unplugged during monitoring",
+                    subtitle = "Smart owner/intruder detection: silent when you unplug unlocked or verified via Owner Face; sounds siren & saves photo if an intruder unplugs",
                     checked = prefs.chargerUnplugAlertEnabled,
                     onCheckedChange = viewModel::setChargerUnplugAlertEnabled,
                     testTag = "switch_charger_unplug_guard",
+                )
+
+                HorizontalDivider(color = securityColors.cardBorder)
+
+                SettingsSwitchRow(
+                    title = "Anti-Tamper Alarm (Camera Cover / Flip)",
+                    subtitle = "Trigger siren & alert if someone unlocks the phone and covers the front camera or turns the phone upside-down/face-down",
+                    checked = prefs.antiTamperOnCoverOrFlipEnabled,
+                    onCheckedChange = viewModel::setAntiTamperOnCoverOrFlipEnabled,
+                    testTag = "switch_anti_tamper_cover_flip",
+                )
+
+                HorizontalDivider(color = securityColors.cardBorder)
+
+                SettingsSwitchRow(
+                    title = "Strict Owner-Face Required (No-Face Alarm)",
+                    subtitle = "Treat unlocks where no matching Owner Face appears (even in dark or off-angle attempts) as an intruder event and trigger siren",
+                    checked = prefs.strictOwnerFaceRequiredEnabled,
+                    onCheckedChange = viewModel::setStrictOwnerFaceRequiredEnabled,
+                    testTag = "switch_strict_owner_face_required",
                 )
 
                 HorizontalDivider(color = securityColors.cardBorder)

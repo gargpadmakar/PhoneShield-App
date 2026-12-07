@@ -215,6 +215,10 @@ data class DetectedFaceVerification(
 sealed interface OwnerVerificationOutcome {
     data object NoProfileEnrolled : OwnerVerificationOutcome
     data object NoClearFaceDetected : OwnerVerificationOutcome
+    data class CameraObstructed(
+        val reason: String,
+        val isDarkCovered: Boolean = false,
+    ) : OwnerVerificationOutcome
     data class OwnerMatched(
         val bestScore: Float,
         val matchedTemplateId: String,
@@ -261,6 +265,8 @@ interface UnlockAlertNotifier {
     fun notifyStrangerUnlock(title: String, body: String)
 
     fun triggerStrangerAlarm(reason: String) {}
+
+    fun stopAlarmOnOwnerVerified() {}
 }
 
 object FaceSignatureMatcher {
@@ -1135,7 +1141,34 @@ object FaceSignatureMatcher {
         if (frameOutcomes.any { it.second is OwnerVerificationOutcome.NoProfileEnrolled }) {
             return OwnerVerificationOutcome.NoProfileEnrolled to frameOutcomes.firstOrNull()?.first
         }
+
+        val obstructedFrame = frameOutcomes
+            .mapNotNull { (path, out) -> (out as? OwnerVerificationOutcome.CameraObstructed)?.let { path to it } }
+            .firstOrNull()
+        if (obstructedFrame != null) {
+            return obstructedFrame.second to obstructedFrame.first
+        }
         return OwnerVerificationOutcome.NoClearFaceDetected to null
+    }
+
+    /**
+     * Classifies whether a full captured frame indicates deliberate front-camera lens occlusion
+     * (e.g., hand/finger placed over the camera or pressed flat face-down against a surface)
+     * when zero faces were detected.
+     */
+    fun detectVisualObstruction(
+        meanLuma: Float,
+        lumaStdDev: Float,
+        meanEdgeEnergy: Float,
+        warmSkinRatio: Float,
+    ): String? = when {
+        meanLuma < 0.14f && lumaStdDev < 0.10f && meanEdgeEnergy < 0.025f ->
+            "Front camera lens covered or blocked (dark occluded frame)."
+        lumaStdDev < 0.065f && meanEdgeEnergy < 0.018f ->
+            "Front camera view obstructed against a flat surface or hand."
+        warmSkinRatio >= 0.45f && meanEdgeEnergy < 0.032f ->
+            "Close-up hand/finger obstruction detected over front camera lens."
+        else -> null
     }
 
     private fun zAndL2Normalize(values: FloatArray): FloatArray {

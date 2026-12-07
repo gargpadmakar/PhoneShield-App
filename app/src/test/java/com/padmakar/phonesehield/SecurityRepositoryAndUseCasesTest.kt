@@ -482,6 +482,14 @@ class FakePreferencesRepository : PreferencesRepository {
         prefsFlow.value = prefsFlow.value.copy(autoSirenOnStrangerDetected = enabled)
     }
 
+    override suspend fun setAntiTamperOnCoverOrFlipEnabled(enabled: Boolean) {
+        prefsFlow.value = prefsFlow.value.copy(antiTamperOnCoverOrFlipEnabled = enabled)
+    }
+
+    override suspend fun setStrictOwnerFaceRequiredEnabled(enabled: Boolean) {
+        prefsFlow.value = prefsFlow.value.copy(strictOwnerFaceRequiredEnabled = enabled)
+    }
+
     override suspend fun setChargerUnplugAlertEnabled(enabled: Boolean) {
         prefsFlow.value = prefsFlow.value.copy(chargerUnplugAlertEnabled = enabled)
     }

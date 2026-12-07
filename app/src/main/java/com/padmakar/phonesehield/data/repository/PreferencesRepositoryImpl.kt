@@ -50,6 +50,12 @@ class PreferencesRepositoryImpl @Inject constructor(
     override suspend fun setAutoSirenOnStrangerDetected(enabled: Boolean) =
         dataSource.setAutoSirenOnStrangerDetected(enabled)
 
+    override suspend fun setAntiTamperOnCoverOrFlipEnabled(enabled: Boolean) =
+        dataSource.setAntiTamperOnCoverOrFlipEnabled(enabled)
+
+    override suspend fun setStrictOwnerFaceRequiredEnabled(enabled: Boolean) =
+        dataSource.setStrictOwnerFaceRequiredEnabled(enabled)
+
     override suspend fun setChargerUnplugAlertEnabled(enabled: Boolean) =
         dataSource.setChargerUnplugAlertEnabled(enabled)
 

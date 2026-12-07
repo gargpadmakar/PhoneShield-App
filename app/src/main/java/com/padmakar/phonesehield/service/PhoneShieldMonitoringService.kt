@@ -251,30 +251,10 @@ class PhoneShieldMonitoringService : Service() {
                             )
                         }
                         EventType.CHARGER_DISCONNECTED -> {
-                            val prefs = preferencesRepository.observePreferences().first()
-                            if (prefs.chargerUnplugAlertEnabled) {
-                                securityRepository.recordSecurityEvent(
-                                    SecurityEvent(
-                                        title = "Charger Unplugged While Armed",
-                                        description = "Power source disconnected while PhoneShield Charger Unplug Guard was active.",
-                                        eventType = EventType.CHARGER_DISCONNECTED,
-                                        detectionMethod = DetectionMethod.DETECTED,
-                                        severity = EventSeverity.HIGH,
-                                        sourceModule = "ChargerGuardReceiver",
-                                        timestampMillis = timestamp,
-                                    )
-                                )
-                                antiTheftAlarmManager.startAlarm(
-                                    reason = "Charger unplugged while Charger Unplug Guard was armed.",
-                                )
-                                if (prefs.notificationsEnabled) {
-                                    notificationManager.postSecurityAlert(
-                                        title = "Charger Disconnected",
-                                        body = "PhoneShield detected power removal while Charger Unplug Guard was enabled.",
-                                        includeStopAlarmAction = true,
-                                    )
-                                }
-                            }
+                            unlockMonitoringCoordinator.handleChargerDisconnected(
+                                timestampMillis = timestamp,
+                                isCameraFgsEligible = isCameraFgsActive,
+                            )
                         }
                         else -> Unit
                     }

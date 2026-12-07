@@ -284,6 +284,8 @@ data class SecurityPreferences(
     val reportRetentionDays: Int = 30,
     val autoSirenOnFailedAuth: Boolean = false,
     val autoSirenOnStrangerDetected: Boolean = true,
+    val antiTamperOnCoverOrFlipEnabled: Boolean = true,
+    val strictOwnerFaceRequiredEnabled: Boolean = false,
     val chargerUnplugAlertEnabled: Boolean = false,
     val trustedPackages: Set<String> = emptySet(),
     val lastNetworkSweepMillis: Long? = null,

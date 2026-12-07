@@ -210,6 +210,14 @@ class SettingsViewModel @Inject constructor(
         viewModelScope.launch { preferencesRepository.setAutoSirenOnStrangerDetected(enabled) }
     }
 
+    fun setAntiTamperOnCoverOrFlipEnabled(enabled: Boolean) {
+        viewModelScope.launch { preferencesRepository.setAntiTamperOnCoverOrFlipEnabled(enabled) }
+    }
+
+    fun setStrictOwnerFaceRequiredEnabled(enabled: Boolean) {
+        viewModelScope.launch { preferencesRepository.setStrictOwnerFaceRequiredEnabled(enabled) }
+    }
+
     fun stopActiveAlarm() {
         antiTheftAlarmManager.stopAlarm()
         feedbackFlow.value = "Alert alarm stopped."
@@ -568,6 +576,8 @@ class SettingsViewModel @Inject constructor(
                         "ML Match Failed (Stranger): $pct% similarity (< $thresholdPercent% threshold)."
                     }
                 }
+                is OwnerVerificationOutcome.CameraObstructed ->
+                    "Camera appears covered or obstructed (${outcome.reason}). Uncover lens for verification."
                 OwnerVerificationOutcome.NoClearFaceDetected ->
                     "No clear face detected in test frame. Try brighter lighting."
                 OwnerVerificationOutcome.NoProfileEnrolled ->

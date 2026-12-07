@@ -33,6 +33,10 @@ interface PreferencesRepository {
 
     suspend fun setAutoSirenOnStrangerDetected(enabled: Boolean) {}
 
+    suspend fun setAntiTamperOnCoverOrFlipEnabled(enabled: Boolean) {}
+
+    suspend fun setStrictOwnerFaceRequiredEnabled(enabled: Boolean) {}
+
     suspend fun setChargerUnplugAlertEnabled(enabled: Boolean)
 
     suspend fun setPackageTrusted(packageName: String, trusted: Boolean)

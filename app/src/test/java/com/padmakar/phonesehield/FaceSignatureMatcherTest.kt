@@ -749,4 +749,66 @@ class FaceSignatureMatcherTest {
             strangerLegacyOutcome is OwnerVerificationOutcome.StrangerDetected,
         )
     }
+
+    @Test
+    fun `detectVisualObstruction flags dark lens, flat surface, and finger palm occlusion while allowing normal room scenes`() {
+        val darkCovered = FaceSignatureMatcher.detectVisualObstruction(
+            meanLuma = 0.05f,
+            lumaStdDev = 0.03f,
+            meanEdgeEnergy = 0.01f,
+            warmSkinRatio = 0.0f,
+        )
+        assertNotNull(darkCovered)
+        assertTrue(darkCovered!!.contains("dark", ignoreCase = true))
+
+        val flatSurface = FaceSignatureMatcher.detectVisualObstruction(
+            meanLuma = 0.52f,
+            lumaStdDev = 0.04f,
+            meanEdgeEnergy = 0.01f,
+            warmSkinRatio = 0.02f,
+        )
+        assertNotNull(flatSurface)
+        assertTrue(flatSurface!!.contains("flat surface", ignoreCase = true))
+
+        val warmFingerOcclusion = FaceSignatureMatcher.detectVisualObstruction(
+            meanLuma = 0.36f,
+            lumaStdDev = 0.14f,
+            meanEdgeEnergy = 0.02f,
+            warmSkinRatio = 0.68f,
+        )
+        assertNotNull(warmFingerOcclusion)
+        assertTrue(warmFingerOcclusion!!.contains("finger", ignoreCase = true))
+
+        val clearRoomScene = FaceSignatureMatcher.detectVisualObstruction(
+            meanLuma = 0.48f,
+            lumaStdDev = 0.21f,
+            meanEdgeEnergy = 0.08f,
+            warmSkinRatio = 0.12f,
+        )
+        assertNull(clearRoomScene)
+    }
+
+    @Test
+    fun `poolBurstVerificationOutcomes prioritizes OwnerMatched over StrangerDetected over CameraObstructed over NoClearFaceDetected`() {
+        val (ownerWins, ownerPath) = FaceSignatureMatcher.poolBurstVerificationOutcomes(
+            frameOutcomes = listOf(
+                "/tmp/c1.jpg" to OwnerVerificationOutcome.CameraObstructed("Blocked", isDarkCovered = true),
+                "/tmp/c2.jpg" to OwnerVerificationOutcome.StrangerDetected(0.32f, 1, 0.65f),
+                "/tmp/c3.jpg" to OwnerVerificationOutcome.OwnerMatched(0.76f, "owner-1", 0.65f),
+            ),
+            threshold = 0.65f,
+        )
+        assertTrue(ownerWins is OwnerVerificationOutcome.OwnerMatched)
+        assertEquals("/tmp/c3.jpg", ownerPath)
+
+        val (obstructedWins, obstructedPath) = FaceSignatureMatcher.poolBurstVerificationOutcomes(
+            frameOutcomes = listOf(
+                "/tmp/n1.jpg" to OwnerVerificationOutcome.NoClearFaceDetected,
+                "/tmp/o2.jpg" to OwnerVerificationOutcome.CameraObstructed("Finger over camera", isDarkCovered = false),
+            ),
+            threshold = 0.65f,
+        )
+        assertTrue(obstructedWins is OwnerVerificationOutcome.CameraObstructed)
+        assertEquals("/tmp/o2.jpg", obstructedPath)
+    }
 }

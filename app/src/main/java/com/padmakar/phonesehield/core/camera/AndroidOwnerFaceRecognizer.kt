@@ -49,6 +49,12 @@ class AndroidUnlockAlertNotifier @Inject constructor(
     override fun triggerStrangerAlarm(reason: String) {
         antiTheftAlarmManager.startAlarm(reason = reason)
     }
+
+    override fun stopAlarmOnOwnerVerified() {
+        if (antiTheftAlarmManager.isAlarmActive.value) {
+            antiTheftAlarmManager.stopAlarm()
+        }
+    }
 }
 
 @Singleton
@@ -82,7 +88,7 @@ class AndroidOwnerFaceRecognizer @Inject constructor(
             val mlFaces = detectMlKitFaces(oriented)
             if (mlFaces != null) {
                 if (mlFaces.isEmpty()) {
-                    return@withContext OwnerVerificationOutcome.NoClearFaceDetected
+                    return@withContext detectObstructionOutcomeOrNoClearFace(oriented)
                 }
 
                 val evaluatedFaces = ArrayList<DetectedFaceVerification>(mlFaces.size)
@@ -118,7 +124,7 @@ class AndroidOwnerFaceRecognizer @Inject constructor(
                 }
 
                 if (evaluatedFaces.isEmpty()) {
-                    return@withContext OwnerVerificationOutcome.NoClearFaceDetected
+                    return@withContext detectObstructionOutcomeOrNoClearFace(oriented)
                 }
 
                 return@withContext FaceSignatureMatcher.evaluateFrameFaces(
@@ -131,7 +137,7 @@ class AndroidOwnerFaceRecognizer @Inject constructor(
             // Defensive fallback to Android framework FaceDetector if ML Kit runtime is unavailable
             val fallbackFaces = extractLegacyFallbackProbes(oriented)
             if (fallbackFaces.isEmpty()) {
-                return@withContext OwnerVerificationOutcome.NoClearFaceDetected
+                return@withContext detectObstructionOutcomeOrNoClearFace(oriented)
             }
             val evaluatedFallback = fallbackFaces.mapNotNull { candidate ->
                 val clarityGrid = candidate.features.hogGrid24x24 ?: candidate.features.lumaGrid16x16
@@ -161,7 +167,7 @@ class AndroidOwnerFaceRecognizer @Inject constructor(
                 )
             }
             if (evaluatedFallback.isEmpty()) {
-                return@withContext OwnerVerificationOutcome.NoClearFaceDetected
+                return@withContext detectObstructionOutcomeOrNoClearFace(oriented)
             }
             FaceSignatureMatcher.evaluateFrameFaces(
                 faceScores = evaluatedFallback,
@@ -170,6 +176,48 @@ class AndroidOwnerFaceRecognizer @Inject constructor(
             )
         } finally {
             oriented.recycle()
+        }
+    }
+
+    private fun detectObstructionOutcomeOrNoClearFace(oriented: Bitmap): OwnerVerificationOutcome {
+        val grid = 32
+        val scaled = Bitmap.createScaledBitmap(oriented, grid, grid, true)
+        return try {
+            val luma = FloatArray(grid * grid)
+            var warmSkinCount = 0
+            for (y in 0 until grid) {
+                for (x in 0 until grid) {
+                    val px = scaled.getPixel(x, y)
+                    val r = Color.red(px) / 255f
+                    val g = Color.green(px) / 255f
+                    val b = Color.blue(px) / 255f
+                    luma[y * grid + x] = 0.299f * r + 0.587f * g + 0.114f * b
+                    if (r > b + 0.10f && r > g + 0.02f) {
+                        warmSkinCount++
+                    }
+                }
+            }
+            val (meanLuma, lumaStdDev) = FaceSignatureMatcher.computeIlluminationStats(luma)
+            val edgeEnergy = FaceSignatureMatcher.computeGradientSharpness(luma, grid)
+            val warmSkinRatio = warmSkinCount.toFloat() / (grid * grid).toFloat()
+            val reason = FaceSignatureMatcher.detectVisualObstruction(
+                meanLuma = meanLuma,
+                lumaStdDev = lumaStdDev,
+                meanEdgeEnergy = edgeEnergy,
+                warmSkinRatio = warmSkinRatio,
+            )
+            if (reason != null) {
+                OwnerVerificationOutcome.CameraObstructed(
+                    reason = reason,
+                    isDarkCovered = meanLuma < 0.14f,
+                )
+            } else {
+                OwnerVerificationOutcome.NoClearFaceDetected
+            }
+        } finally {
+            if (scaled !== oriented) {
+                scaled.recycle()
+            }
         }
     }
 

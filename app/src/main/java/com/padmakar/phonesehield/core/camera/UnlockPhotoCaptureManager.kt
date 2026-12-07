@@ -11,6 +11,8 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleOwner
 import androidx.lifecycle.LifecycleRegistry
+import com.padmakar.phonesehield.core.security.DevicePostureSensorReader
+import com.padmakar.phonesehield.core.security.DeviceTamperPosture
 import com.padmakar.phonesehield.core.security.PermissionStatusChecker
 import com.padmakar.phonesehield.core.storage.IntruderImageStorage
 import com.padmakar.phonesehield.domain.model.CaptureStatus
@@ -81,12 +83,14 @@ interface UnlockCaptureEnvironment {
     fun isKeyguardLocked(): Boolean
     fun createCaptureFile(): File
     fun deleteFileIfExists(path: String)
+    suspend fun inspectTamperPosture(): DeviceTamperPosture = DeviceTamperPosture()
 }
 
 @Singleton
 class AndroidUnlockCaptureEnvironment @Inject constructor(
     private val permissionChecker: PermissionStatusChecker,
     private val imageStorage: IntruderImageStorage,
+    private val postureSensorReader: DevicePostureSensorReader,
 ) : UnlockCaptureEnvironment {
     override fun getPermissionSnapshot(): PermissionReadinessSnapshot = permissionChecker.getSnapshot()
 
@@ -97,6 +101,9 @@ class AndroidUnlockCaptureEnvironment @Inject constructor(
     override fun deleteFileIfExists(path: String) {
         imageStorage.deleteFileAtPath(path)
     }
+
+    override suspend fun inspectTamperPosture(): DeviceTamperPosture =
+        postureSensorReader.samplePosture()
 }
 
 @Singleton
@@ -438,6 +445,8 @@ class UnlockMonitoringCoordinator @Inject constructor(
 ) {
     private val captureMutex = Mutex()
     private var lastCaptureAttemptMillis: Long = 0L
+    @Volatile
+    private var lastOwnerVerifiedAtMillis: Long = 0L
 
     fun resetCooldown() {
         lastCaptureAttemptMillis = 0L
@@ -471,10 +480,19 @@ class UnlockMonitoringCoordinator @Inject constructor(
         val hasRecentFailedAuth = failedAt != null &&
             failedAt > 0L &&
             (timestampMillis - failedAt) in 0L..FAILED_AUTH_SUSPICIOUS_WINDOW_MILLIS
+        val tamperEarly = if (prefs.antiTamperOnCoverOrFlipEnabled) {
+            environment.inspectTamperPosture()
+        } else {
+            DeviceTamperPosture()
+        }
 
-        // When owner-only filtering is active, no owner face profile is enrolled yet, and no failed auth
-        // preceded this unlock, treat a clean first-try unlock as the device owner and suppress false alerts.
-        if (prefs.ignoreOwnerUnlocksEnabled && ownerTemplates.isEmpty() && !hasRecentFailedAuth) {
+        // When owner-only filtering is active, no owner face profile is enrolled yet, no failed auth
+        // preceded this unlock, and posture isn't tampered, suppress false alerts.
+        if (prefs.ignoreOwnerUnlocksEnabled &&
+            ownerTemplates.isEmpty() &&
+            !hasRecentFailedAuth &&
+            !tamperEarly.isTamperedPosture
+        ) {
             return@withLock recordNonCapturedUnlock(
                 timestampMillis = timestampMillis,
                 status = CaptureStatus.SKIPPED,
@@ -485,6 +503,15 @@ class UnlockMonitoringCoordinator @Inject constructor(
         }
 
         if (!perms.hasCameraHardware || !perms.hasFrontCamera) {
+            if (prefs.antiTamperOnCoverOrFlipEnabled && tamperEarly.isTamperedPosture) {
+                return@withLock recordTamperWithoutPhotoEvent(
+                    timestampMillis = timestampMillis,
+                    title = "Intruder Alert: Device Flipped or Sensor Covered",
+                    description = "Device unlocked in tampered posture (${tamperEarly.describeReason()}) with no front camera available.",
+                    reason = "Tamper detected (${tamperEarly.describeReason()}).",
+                    prefs = prefs,
+                )
+            }
             return@withLock recordNonCapturedUnlock(
                 timestampMillis = timestampMillis,
                 status = CaptureStatus.PHOTO_UNAVAILABLE,
@@ -493,6 +520,15 @@ class UnlockMonitoringCoordinator @Inject constructor(
         }
 
         if (!perms.hasCameraPermission) {
+            if (prefs.antiTamperOnCoverOrFlipEnabled && tamperEarly.isTamperedPosture) {
+                return@withLock recordTamperWithoutPhotoEvent(
+                    timestampMillis = timestampMillis,
+                    title = "Intruder Alert: Device Flipped or Sensor Covered",
+                    description = "Device unlocked in tampered posture (${tamperEarly.describeReason()}) while Camera permission was missing.",
+                    reason = "Tamper detected (${tamperEarly.describeReason()}).",
+                    prefs = prefs,
+                )
+            }
             return@withLock recordNonCapturedUnlock(
                 timestampMillis = timestampMillis,
                 status = CaptureStatus.PHOTO_UNAVAILABLE,
@@ -509,6 +545,15 @@ class UnlockMonitoringCoordinator @Inject constructor(
         }
 
         if (!isCameraFgsEligible) {
+            if (prefs.antiTamperOnCoverOrFlipEnabled && tamperEarly.isTamperedPosture) {
+                return@withLock recordTamperWithoutPhotoEvent(
+                    timestampMillis = timestampMillis,
+                    title = "Intruder Alert: Device Flipped or Sensor Covered",
+                    description = "Device unlocked in tampered posture (${tamperEarly.describeReason()}). Re-arm camera guard in Settings for photo evidence.",
+                    reason = "Tamper detected (${tamperEarly.describeReason()}).",
+                    prefs = prefs,
+                )
+            }
             return@withLock recordNonCapturedUnlock(
                 timestampMillis = timestampMillis,
                 status = CaptureStatus.PHOTO_UNAVAILABLE,
@@ -533,7 +578,22 @@ class UnlockMonitoringCoordinator @Inject constructor(
             val outputFile = environment.createCaptureFile()
             return@withLock when (val result = capturer.captureFrontPhoto(outputFile)) {
                 is UnlockCaptureAttemptResult.Captured -> {
-                    if (hasRecentFailedAuth) {
+                    if (prefs.antiTamperOnCoverOrFlipEnabled && tamperEarly.isTamperedPosture) {
+                        saveVaultPhotoEvent(
+                            filePath = result.filePath,
+                            timestampMillis = timestampMillis,
+                            title = "Intruder Alert: Device Flipped or Sensor Covered",
+                            description = "Device unlocked while ${tamperEarly.describeReason()}. Evidence photo captured and alarm triggered.",
+                            eventType = EventType.INTRUDER_CAPTURE,
+                            severity = EventSeverity.HIGH,
+                            triggerReason = "Tamper Unlock (${tamperEarly.describeReason()})",
+                            failedAttemptsCount = if (hasRecentFailedAuth) 1 else 0,
+                            metadataNote = "Sensor anti-tamper triggered (${tamperEarly.describeReason()})",
+                            notifyUser = true,
+                            triggerAlarm = true,
+                            prefs = prefs,
+                        )
+                    } else if (hasRecentFailedAuth) {
                         preferencesRepository.setLastFailedAuthAtMillis(0L)
                         saveVaultPhotoEvent(
                             filePath = result.filePath,
@@ -576,20 +636,40 @@ class UnlockMonitoringCoordinator @Inject constructor(
 
                 is UnlockCaptureAttemptResult.Unavailable -> {
                     environment.deleteFileIfExists(outputFile.absolutePath)
-                    recordNonCapturedUnlock(
-                        timestampMillis = timestampMillis,
-                        status = CaptureStatus.PHOTO_UNAVAILABLE,
-                        reason = result.reason,
-                    )
+                    if (prefs.antiTamperOnCoverOrFlipEnabled && tamperEarly.isTamperedPosture) {
+                        recordTamperWithoutPhotoEvent(
+                            timestampMillis = timestampMillis,
+                            title = "Intruder Alert: Device Flipped or Sensor Covered",
+                            description = "Tampered unlock (${tamperEarly.describeReason()}) and camera unavailable (${result.reason}).",
+                            reason = "Tamper detected (${tamperEarly.describeReason()})",
+                            prefs = prefs,
+                        )
+                    } else {
+                        recordNonCapturedUnlock(
+                            timestampMillis = timestampMillis,
+                            status = CaptureStatus.PHOTO_UNAVAILABLE,
+                            reason = result.reason,
+                        )
+                    }
                 }
 
                 is UnlockCaptureAttemptResult.Failed -> {
                     environment.deleteFileIfExists(outputFile.absolutePath)
-                    recordNonCapturedUnlock(
-                        timestampMillis = timestampMillis,
-                        status = CaptureStatus.FAILED,
-                        reason = result.reason,
-                    )
+                    if (prefs.antiTamperOnCoverOrFlipEnabled && tamperEarly.isTamperedPosture) {
+                        recordTamperWithoutPhotoEvent(
+                            timestampMillis = timestampMillis,
+                            title = "Intruder Alert: Device Flipped or Sensor Covered",
+                            description = "Tampered unlock (${tamperEarly.describeReason()}) and camera capture failed (${result.reason}).",
+                            reason = "Tamper detected (${tamperEarly.describeReason()})",
+                            prefs = prefs,
+                        )
+                    } else {
+                        recordNonCapturedUnlock(
+                            timestampMillis = timestampMillis,
+                            status = CaptureStatus.FAILED,
+                            reason = result.reason,
+                        )
+                    }
                 }
             }
         }
@@ -658,9 +738,10 @@ class UnlockMonitoringCoordinator @Inject constructor(
                         val isNearThresholdMiss = pooledOutcome is OwnerVerificationOutcome.StrangerDetected &&
                             !pooledOutcome.ownerPresentInStrictMode &&
                             pooledOutcome.bestScore >= (threshold - NEAR_THRESHOLD_RETRY_MARGIN).coerceAtLeast(0f)
-
+                        val isNoFaceOrObstructed = pooledOutcome is OwnerVerificationOutcome.NoClearFaceDetected ||
+                            pooledOutcome is OwnerVerificationOutcome.CameraObstructed
                         val canRetry = attempts < MAX_VERIFICATION_BURST_RETRIES &&
-                            (pooledOutcome is OwnerVerificationOutcome.NoClearFaceDetected || isNearThresholdMiss)
+                            (isNoFaceOrObstructed || isNearThresholdMiss)
 
                         if (canRetry) {
                             if (pooledOutcome is OwnerVerificationOutcome.StrangerDetected && selectedPath != null) {
@@ -682,7 +763,7 @@ class UnlockMonitoringCoordinator @Inject constructor(
                             continue
                         }
 
-                        if (pooledOutcome is OwnerVerificationOutcome.NoClearFaceDetected && pendingNearMiss != null) {
+                        if (isNoFaceOrObstructed && pendingNearMiss != null) {
                             allPaths.forEach { environment.deleteFileIfExists(it) }
                             resolvedOutcome = pendingNearMiss.first
                             resolvedSelectedPath = pendingNearMiss.second
@@ -721,6 +802,25 @@ class UnlockMonitoringCoordinator @Inject constructor(
                     resolvedBurstPaths = listOf(priorNear.second)
                     pendingNearMiss = null
                 } else {
+                    val tamperOnFailure = if (prefs.antiTamperOnCoverOrFlipEnabled) {
+                        val after = environment.inspectTamperPosture()
+                        DeviceTamperPosture(
+                            isProximityCovered = tamperEarly.isProximityCovered || after.isProximityCovered,
+                            isFaceDown = tamperEarly.isFaceDown || after.isFaceDown,
+                            isUpsideDown = tamperEarly.isUpsideDown || after.isUpsideDown,
+                        )
+                    } else {
+                        DeviceTamperPosture()
+                    }
+                    if (tamperOnFailure.isTamperedPosture) {
+                        return@withLock recordTamperWithoutPhotoEvent(
+                            timestampMillis = timestampMillis,
+                            title = "Intruder Alert: Device Flipped or Camera Covered",
+                            description = "Unlock verification could not capture a face (${tamperOnFailure.describeReason()}). Alarm triggered.",
+                            reason = "Tamper detected (${tamperOnFailure.describeReason()}).",
+                            prefs = prefs,
+                        )
+                    }
                     return@withLock when (val failure = lastBurstError) {
                         is UnlockBurstCaptureResult.Unavailable -> recordNonCapturedUnlock(
                             timestampMillis = timestampMillis,
@@ -752,8 +852,23 @@ class UnlockMonitoringCoordinator @Inject constructor(
             val allPaths = resolvedBurstPaths
             val framesCount = totalFramesEvaluated.coerceAtLeast(allPaths.size)
 
+            val tamperCombined = if (finalOutcome !is OwnerVerificationOutcome.OwnerMatched &&
+                prefs.antiTamperOnCoverOrFlipEnabled
+            ) {
+                val tamperPost = environment.inspectTamperPosture()
+                DeviceTamperPosture(
+                    isProximityCovered = tamperEarly.isProximityCovered || tamperPost.isProximityCovered,
+                    isFaceDown = tamperEarly.isFaceDown || tamperPost.isFaceDown,
+                    isUpsideDown = tamperEarly.isUpsideDown || tamperPost.isUpsideDown,
+                )
+            } else {
+                DeviceTamperPosture()
+            }
+
             when (finalOutcome) {
                 is OwnerVerificationOutcome.OwnerMatched -> {
+                    lastOwnerVerifiedAtMillis = timestampMillis
+                    alertNotifier.stopAlarmOnOwnerVerified()
                     if (hasRecentFailedAuth) {
                         preferencesRepository.setLastFailedAuthAtMillis(0L)
                     }
@@ -838,26 +953,123 @@ class UnlockMonitoringCoordinator @Inject constructor(
                     )
                 }
 
-                OwnerVerificationOutcome.NoClearFaceDetected -> {
-                    // Covered-camera, pitch-dark, or <15% background-only burst: NEVER falsely flag intruder.
-                    allPaths.forEach { environment.deleteFileIfExists(it) }
-                    if (hasRecentFailedAuth) {
-                        preferencesRepository.setLastFailedAuthAtMillis(0L)
-                        recordNonCapturedUnlock(
-                            timestampMillis = timestampMillis,
-                            status = CaptureStatus.PHOTO_UNAVAILABLE,
-                            title = "Unlock After Failed Auth (Face Unclear)",
-                            description = "Device unlocked after failed authentication, but camera was covered or too dark to detect a clear face across $framesCount frame(s).",
-                            reason = "PHOTO_UNAVAILABLE: No clear face visible across $framesCount frame(s) (camera covered, blurry, or too dark).",
-                        )
+                is OwnerVerificationOutcome.CameraObstructed -> {
+                    val tamperActive = prefs.antiTamperOnCoverOrFlipEnabled || tamperCombined.isTamperedPosture
+                    if (tamperActive || prefs.strictOwnerFaceRequiredEnabled) {
+                        if (hasRecentFailedAuth) {
+                            preferencesRepository.setLastFailedAuthAtMillis(0L)
+                        }
+                        val keepPath = resolvedSelectedPath ?: allPaths.firstOrNull()
+                        val detail = buildString {
+                            append(finalOutcome.reason)
+                            if (tamperCombined.isTamperedPosture) {
+                                append(" Posture: ${tamperCombined.describeReason()}.")
+                            }
+                        }
+                        if (keepPath != null) {
+                            allPaths.filterNot { it == keepPath }.forEach { environment.deleteFileIfExists(it) }
+                            saveVaultPhotoEvent(
+                                filePath = keepPath,
+                                timestampMillis = timestampMillis,
+                                title = "Intruder Alert: Camera Covered",
+                                description = "Unlock blocked from verifying Owner because camera was obstructed ($detail). Evidence saved and siren triggered.",
+                                eventType = EventType.INTRUDER_CAPTURE,
+                                severity = EventSeverity.HIGH,
+                                triggerReason = "Camera Covered / Obstructed on Unlock",
+                                failedAttemptsCount = if (hasRecentFailedAuth) 1 else 0,
+                                metadataNote = "Anti-Tamper Triggered • Frames: $framesCount • $detail",
+                                notifyUser = true,
+                                triggerAlarm = true,
+                                prefs = prefs,
+                            )
+                        } else {
+                            recordTamperWithoutPhotoEvent(
+                                timestampMillis = timestampMillis,
+                                title = "Intruder Alert: Camera Covered",
+                                description = detail,
+                                reason = detail,
+                                prefs = prefs,
+                            )
+                        }
                     } else {
+                        allPaths.forEach { environment.deleteFileIfExists(it) }
                         recordNonCapturedUnlock(
                             timestampMillis = timestampMillis,
                             status = CaptureStatus.SKIPPED,
                             title = "Device Unlocked (Owner Mode)",
-                            description = "Clean unlock with no clear face visible across $framesCount frame(s) (covered lens or low light). Intruder alert suppressed.",
-                            reason = "No clear face visible across $framesCount frame(s) — skipped without false intruder alert.",
+                            description = "No clear face detected across $framesCount frame(s). Intruder alert suppressed.",
+                            reason = "No clear face visible across $framesCount frame(s) — skipped.",
                         )
+                    }
+                }
+
+                OwnerVerificationOutcome.NoClearFaceDetected -> {
+                    val tamperDetected = prefs.antiTamperOnCoverOrFlipEnabled && tamperCombined.isTamperedPosture
+                    val strictViolation = prefs.strictOwnerFaceRequiredEnabled && ownerTemplates.isNotEmpty()
+                    if (tamperDetected || strictViolation) {
+                        if (hasRecentFailedAuth) {
+                            preferencesRepository.setLastFailedAuthAtMillis(0L)
+                        }
+                        val keepPath = allPaths.firstOrNull()
+                        val title = if (tamperDetected) {
+                            "Intruder Alert: Device Flipped or Camera Covered"
+                        } else {
+                            "Intruder Alert: No Owner Face Visible"
+                        }
+                        val detail = if (tamperDetected) {
+                            "Device unlocked while ${tamperCombined.describeReason()} across $framesCount frame(s)."
+                        } else {
+                            "Strict Owner Face Required mode is active, and no matching owner face appeared across $framesCount frame(s)."
+                        }
+                        if (keepPath != null) {
+                            allPaths.filterNot { it == keepPath }.forEach { environment.deleteFileIfExists(it) }
+                            saveVaultPhotoEvent(
+                                filePath = keepPath,
+                                timestampMillis = timestampMillis,
+                                title = title,
+                                description = detail,
+                                eventType = EventType.INTRUDER_CAPTURE,
+                                severity = EventSeverity.HIGH,
+                                triggerReason = if (tamperDetected) {
+                                    "Anti-Tamper Unlock (${tamperCombined.describeReason()})"
+                                } else {
+                                    "Strict Mode: No Owner Face Detected"
+                                },
+                                failedAttemptsCount = if (hasRecentFailedAuth) 1 else 0,
+                                metadataNote = "$detail (Frames: $framesCount)",
+                                notifyUser = true,
+                                triggerAlarm = true,
+                                prefs = prefs,
+                            )
+                        } else {
+                            recordTamperWithoutPhotoEvent(
+                                timestampMillis = timestampMillis,
+                                title = title,
+                                description = detail,
+                                reason = detail,
+                                prefs = prefs,
+                            )
+                        }
+                    } else {
+                        allPaths.forEach { environment.deleteFileIfExists(it) }
+                        if (hasRecentFailedAuth) {
+                            preferencesRepository.setLastFailedAuthAtMillis(0L)
+                            recordNonCapturedUnlock(
+                                timestampMillis = timestampMillis,
+                                status = CaptureStatus.PHOTO_UNAVAILABLE,
+                                title = "Unlock After Failed Auth (Face Unclear)",
+                                description = "Device unlocked after failed authentication, but camera was covered or too dark to detect a clear face across $framesCount frame(s).",
+                                reason = "PHOTO_UNAVAILABLE: No clear face visible across $framesCount frame(s) (camera covered, blurry, or too dark).",
+                            )
+                        } else {
+                            recordNonCapturedUnlock(
+                                timestampMillis = timestampMillis,
+                                status = CaptureStatus.SKIPPED,
+                                title = "Device Unlocked (Owner Mode)",
+                                description = "Clean unlock with no clear face visible across $framesCount frame(s) (covered lens or low light). Intruder alert suppressed.",
+                                reason = "No clear face visible across $framesCount frame(s) — skipped without false intruder alert.",
+                            )
+                        }
                     }
                 }
 
@@ -875,6 +1087,257 @@ class UnlockMonitoringCoordinator @Inject constructor(
             resolvedBurstPaths.forEach { environment.deleteFileIfExists(it) }
             throw t
         }
+    }
+
+    suspend fun handleChargerDisconnected(
+        timestampMillis: Long,
+        isCameraFgsEligible: Boolean,
+    ): SecurityEvent? = captureMutex.withLock {
+        val prefs = preferencesRepository.observePreferences().first()
+        if (!prefs.chargerUnplugAlertEnabled) return@withLock null
+
+        val perms = environment.getPermissionSnapshot()
+        val keyguardLocked = environment.isKeyguardLocked()
+        val tamperPosture = if (prefs.antiTamperOnCoverOrFlipEnabled) {
+            environment.inspectTamperPosture()
+        } else {
+            DeviceTamperPosture()
+        }
+        val ownerTemplates = prefs.ownerFaceTemplates
+        val canVerifyWithCamera = ownerTemplates.isNotEmpty() &&
+            isCameraFgsEligible &&
+            perms.hasCameraPermission &&
+            perms.hasFrontCamera &&
+            prefs.intruderCaptureConsent
+
+        if (canVerifyWithCamera) {
+            val verifiedByPath = linkedMapOf<String, OwnerVerificationOutcome>()
+            val burstResult = capturer.captureFrontPhotoBurst(
+                createOutputFile = environment::createCaptureFile,
+                maxFrames = 2,
+                intervalMillis = 180L,
+                shouldStopAfterFrame = { path ->
+                    val frameOutcome = ownerFaceVerifier.verifyCapturedPhoto(
+                        filePath = path,
+                        templates = ownerTemplates,
+                        threshold = prefs.ownerMatchThresholdPercent.coerceIn(
+                            FaceSignatureMatcher.MIN_MATCH_THRESHOLD_PERCENT,
+                            FaceSignatureMatcher.MAX_MATCH_THRESHOLD_PERCENT,
+                        ) / 100f,
+                        policy = prefs.multiFacePolicy,
+                    )
+                    verifiedByPath[path] = frameOutcome
+                    frameOutcome is OwnerVerificationOutcome.OwnerMatched
+                },
+            )
+            if (burstResult is UnlockBurstCaptureResult.Captured) {
+                val threshold = prefs.ownerMatchThresholdPercent.coerceIn(
+                    FaceSignatureMatcher.MIN_MATCH_THRESHOLD_PERCENT,
+                    FaceSignatureMatcher.MAX_MATCH_THRESHOLD_PERCENT,
+                ) / 100f
+                val frameOutcomes = burstResult.filePaths.map { path ->
+                    path to (verifiedByPath[path] ?: ownerFaceVerifier.verifyCapturedPhoto(
+                        filePath = path,
+                        templates = ownerTemplates,
+                        threshold = threshold,
+                        policy = prefs.multiFacePolicy,
+                    ))
+                }
+                val (pooledOutcome, selectedPath) = FaceSignatureMatcher.poolBurstVerificationOutcomes(
+                    frameOutcomes = frameOutcomes,
+                    threshold = threshold,
+                    policy = prefs.multiFacePolicy,
+                )
+                when (pooledOutcome) {
+                    is OwnerVerificationOutcome.OwnerMatched -> {
+                        burstResult.filePaths.forEach { environment.deleteFileIfExists(it) }
+                        lastOwnerVerifiedAtMillis = timestampMillis
+                        alertNotifier.stopAlarmOnOwnerVerified()
+                        val scorePct = (pooledOutcome.bestScore * 100f).toInt().coerceIn(0, 100)
+                        return@withLock recordChargerEvent(
+                            timestampMillis = timestampMillis,
+                            severity = EventSeverity.INFO,
+                            title = "Charger Unplugged (Owner Verified)",
+                            description = "Charger disconnected while Owner Face matched ($scorePct%). Anti-theft alarm suppressed.",
+                            captureStatus = CaptureStatus.SKIPPED,
+                            metadataNote = "Owner verified ($scorePct%); alarm suppressed",
+                        )
+                    }
+
+                    is OwnerVerificationOutcome.StrangerDetected -> {
+                        val keepPath = selectedPath ?: burstResult.filePaths.first()
+                        burstResult.filePaths.filterNot { it == keepPath }.forEach { environment.deleteFileIfExists(it) }
+                        val scorePct = (pooledOutcome.bestScore * 100f).toInt().coerceIn(0, 100)
+                        return@withLock saveChargerIntruderEvent(
+                            filePath = keepPath,
+                            timestampMillis = timestampMillis,
+                            title = "Intruder Unplugged Charger",
+                            description = "Power disconnected by an unrecognized person ($scorePct% owner match). Photo saved and anti-theft siren sounded.",
+                            triggerReason = "Stranger Unplugged Charger ($scorePct% ML match)",
+                            metadataNote = "Stranger detected on charger unplug ($scorePct%)",
+                            prefs = prefs,
+                        )
+                    }
+
+                    is OwnerVerificationOutcome.CameraObstructed -> {
+                        if (keyguardLocked || prefs.antiTamperOnCoverOrFlipEnabled) {
+                            val keepPath = selectedPath ?: burstResult.filePaths.first()
+                            burstResult.filePaths.filterNot { it == keepPath }.forEach { environment.deleteFileIfExists(it) }
+                            return@withLock saveChargerIntruderEvent(
+                                filePath = keepPath,
+                                timestampMillis = timestampMillis,
+                                title = "Intruder Unplugged Charger (Camera Covered)",
+                                description = "Charger unplugged while camera was covered (${pooledOutcome.reason}). Siren triggered.",
+                                triggerReason = "Charger Unplugged With Covered Camera",
+                                metadataNote = pooledOutcome.reason,
+                                prefs = prefs,
+                            )
+                        }
+                    }
+
+                    else -> Unit
+                }
+                burstResult.filePaths.forEach { environment.deleteFileIfExists(it) }
+            }
+        }
+
+        val isOwnerSessionSafe = !keyguardLocked && !tamperPosture.isTamperedPosture
+        if (isOwnerSessionSafe) {
+            return@withLock recordChargerEvent(
+                timestampMillis = timestampMillis,
+                severity = EventSeverity.INFO,
+                title = "Charger Unplugged (Device Unlocked)",
+                description = "Power disconnected while device was already unlocked in normal orientation. Anti-theft alarm suppressed for owner convenience.",
+                captureStatus = CaptureStatus.SKIPPED,
+                metadataNote = "Unlocked device owner session; alarm suppressed",
+            )
+        }
+
+        val reason = if (tamperPosture.isTamperedPosture) {
+            "Charger unplugged while ${tamperPosture.describeReason()}."
+        } else {
+            "Power disconnected while device was locked under Charger Unplug Guard."
+        }
+        val title = "Charger Unplugged While Armed"
+        val id = securityRepository.recordSecurityEvent(
+            SecurityEvent(
+                title = title,
+                description = reason,
+                eventType = EventType.CHARGER_DISCONNECTED,
+                detectionMethod = DetectionMethod.DETECTED,
+                severity = EventSeverity.HIGH,
+                sourceModule = "ChargerGuardReceiver",
+                timestampMillis = timestampMillis,
+                metadataNote = reason,
+            )
+        )
+        alertNotifier.triggerStrangerAlarm(reason = reason)
+        if (prefs.notificationsEnabled) {
+            alertNotifier.notifyStrangerUnlock(title = title, body = reason)
+        }
+        return@withLock SecurityEvent(
+            id = id,
+            title = title,
+            description = reason,
+            eventType = EventType.CHARGER_DISCONNECTED,
+            detectionMethod = DetectionMethod.DETECTED,
+            severity = EventSeverity.HIGH,
+            sourceModule = "ChargerGuardReceiver",
+            timestampMillis = timestampMillis,
+            metadataNote = reason,
+        )
+    }
+
+    private suspend fun recordChargerEvent(
+        timestampMillis: Long,
+        severity: EventSeverity,
+        title: String,
+        description: String,
+        captureStatus: CaptureStatus,
+        metadataNote: String,
+    ): SecurityEvent {
+        val event = SecurityEvent(
+            title = title,
+            description = description,
+            eventType = EventType.CHARGER_DISCONNECTED,
+            detectionMethod = DetectionMethod.DETECTED,
+            severity = severity,
+            sourceModule = "ChargerGuardReceiver",
+            timestampMillis = timestampMillis,
+            captureStatus = captureStatus,
+            metadataNote = metadataNote,
+        )
+        val id = securityRepository.recordSecurityEvent(event)
+        return event.copy(id = id)
+    }
+
+    private suspend fun saveChargerIntruderEvent(
+        filePath: String,
+        timestampMillis: Long,
+        title: String,
+        description: String,
+        triggerReason: String,
+        metadataNote: String,
+        prefs: com.padmakar.phonesehield.domain.model.SecurityPreferences,
+    ): SecurityEvent {
+        val event = SecurityEvent(
+            title = title,
+            description = description,
+            eventType = EventType.CHARGER_DISCONNECTED,
+            detectionMethod = DetectionMethod.DETECTED,
+            severity = EventSeverity.HIGH,
+            sourceModule = "ChargerGuardReceiver",
+            timestampMillis = timestampMillis,
+            captureStatus = CaptureStatus.CAPTURED,
+            photoPath = filePath,
+            metadataNote = metadataNote,
+        )
+        val photo = IntruderPhoto(
+            filePath = filePath,
+            triggerReason = triggerReason,
+            failedAttemptsCount = 0,
+            capturedWithConsent = true,
+            timestampMillis = timestampMillis,
+            isReviewed = false,
+        )
+        val (photoId, eventId) = securityRepository.recordIntruderPhotoWithEvent(
+            photo = photo,
+            event = event,
+        )
+        alertNotifier.triggerStrangerAlarm(reason = triggerReason)
+        if (prefs.notificationsEnabled) {
+            alertNotifier.notifyStrangerUnlock(title = title, body = description)
+        }
+        return event.copy(id = eventId, relatedPhotoId = photoId)
+    }
+
+    private suspend fun recordTamperWithoutPhotoEvent(
+        timestampMillis: Long,
+        title: String,
+        description: String,
+        reason: String,
+        prefs: com.padmakar.phonesehield.domain.model.SecurityPreferences,
+    ): SecurityEvent {
+        val event = SecurityEvent(
+            title = title,
+            description = description,
+            eventType = EventType.INTRUDER_CAPTURE,
+            detectionMethod = DetectionMethod.DETECTED,
+            severity = EventSeverity.HIGH,
+            sourceModule = "ScreenAndUnlockReceiver",
+            timestampMillis = timestampMillis,
+            captureStatus = CaptureStatus.PHOTO_UNAVAILABLE,
+            captureFailureReason = reason,
+            metadataNote = reason,
+        )
+        val id = securityRepository.recordSecurityEvent(event)
+        if (prefs.autoSirenOnStrangerDetected) {
+            alertNotifier.triggerStrangerAlarm(reason = reason)
+        }
+        if (prefs.suspiciousAlertsEnabled && prefs.notificationsEnabled) {
+            alertNotifier.notifyStrangerUnlock(title = title, body = description)
+        }
+        return event.copy(id = id)
     }
 
     private suspend fun saveVaultPhotoEvent(
