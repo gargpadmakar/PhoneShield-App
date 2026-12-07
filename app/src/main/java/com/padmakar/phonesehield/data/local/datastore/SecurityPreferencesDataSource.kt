@@ -280,6 +280,6 @@ class SecurityPreferencesDataSource @Inject constructor(
     }
 
     companion object {
-        const val MAX_OWNER_FACE_TEMPLATES = 5
+        const val MAX_OWNER_FACE_TEMPLATES = 8
     }
 }
