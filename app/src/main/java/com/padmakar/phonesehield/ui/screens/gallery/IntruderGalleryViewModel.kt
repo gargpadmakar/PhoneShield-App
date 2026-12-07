@@ -626,16 +626,17 @@ class IntruderGalleryViewModel @Inject constructor(
                     val templates = preferencesRepository.observePreferences().first().ownerFaceTemplates
                     val enrolledKeys = templates.mapNotNull { it.qualityMetadata?.angleStepKey }.toSet()
                     val nextStep = OwnerEnrollmentStep.entries.firstOrNull { it.key !in enrolledKeys }
+                    val totalSteps = OwnerEnrollmentStep.entries.size
                     if (nextStep != null) {
                         activeEnrollmentStep.value = nextStep
                         enrollmentFeedback.value =
-                            "${capturedStep.shortTitle} saved (${templates.size}/5). Next: ${nextStep.shortTitle}." to false
+                            "${capturedStep.shortTitle} saved (${templates.size}/$totalSteps). Next: ${nextStep.shortTitle}." to false
                     } else {
                         enrollmentFeedback.value =
-                            "All 5 angles saved (${templates.size}/5)! Tap Done to finish." to false
+                            "All $totalSteps angles saved (${templates.size}/$totalSteps)! Tap Done to finish." to false
                     }
                     statusMessage.value =
-                        "Owner face saved (${templates.size}/5). Future unlocks matching you will not alert."
+                        "Owner face saved (${templates.size}/$totalSteps). Future unlocks matching you will not alert."
                 }
                 is OwnerFaceExtractionResult.QualityGateFailed -> {
                     enrollmentFeedback.value = result.reason to true

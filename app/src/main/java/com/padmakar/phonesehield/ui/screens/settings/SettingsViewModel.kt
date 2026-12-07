@@ -429,7 +429,7 @@ class SettingsViewModel @Inject constructor(
         enrollmentFeedbackFlow.value = null
         val count = uiState.value.preferences.ownerFaceTemplates.size
         if (count > 0) {
-            feedbackFlow.value = "Owner face profile updated ($count/5 templates enrolled)."
+            feedbackFlow.value = "Owner face profile updated ($count/${OwnerEnrollmentStep.entries.size} templates enrolled)."
         }
     }
 
@@ -481,16 +481,17 @@ class SettingsViewModel @Inject constructor(
                     val templates = preferencesRepository.observePreferences().first().ownerFaceTemplates
                     val enrolledKeys = templates.mapNotNull { it.qualityMetadata?.angleStepKey }.toSet()
                     val nextStep = OwnerEnrollmentStep.entries.firstOrNull { it.key !in enrolledKeys }
+                    val totalSteps = OwnerEnrollmentStep.entries.size
                     if (nextStep != null) {
                         activeEnrollmentStepFlow.value = nextStep
                         enrollmentFeedbackFlow.value =
-                            "${capturedStep.shortTitle} saved (${templates.size}/5). Next: ${nextStep.shortTitle}." to false
+                            "${capturedStep.shortTitle} saved (${templates.size}/$totalSteps). Next: ${nextStep.shortTitle}." to false
                     } else {
                         enrollmentFeedbackFlow.value =
-                            "All 5 angles saved (${templates.size}/5)! Tap Done to finish or re-capture any step." to false
+                            "All $totalSteps angles saved (${templates.size}/$totalSteps)! Tap Done to finish or re-capture any step." to false
                     }
                     feedbackFlow.value =
-                        "Owner face profile updated (${templates.size}/5). Unlocks matching you stay silent."
+                        "Owner face profile updated (${templates.size}/$totalSteps). Unlocks matching you stay silent."
                 }
                 is OwnerFaceExtractionResult.QualityGateFailed -> {
                     enrollmentFeedbackFlow.value = result.reason to true
@@ -527,7 +528,7 @@ class SettingsViewModel @Inject constructor(
                 withContext(Dispatchers.IO) { imageStorage.deleteFileAtPath(targetPreview) }
             }
             val remaining = preferencesRepository.observePreferences().first().ownerFaceTemplates.size
-            feedbackFlow.value = "Removed owner face template ($remaining/5 remaining)."
+            feedbackFlow.value = "Removed owner face template ($remaining/${OwnerEnrollmentStep.entries.size} remaining)."
         }
     }
 

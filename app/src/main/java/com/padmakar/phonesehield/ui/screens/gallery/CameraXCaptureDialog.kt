@@ -503,9 +503,10 @@ fun CameraXCaptureDialog(
                                     } else {
                                         Color.Black.copy(alpha = 0.66f)
                                     }
+                                    val totalSteps = enrollmentSteps.size
                                     val pillText = liveGuideStatus?.let { status ->
-                                        "Enrolled ${completedStepKeys.size}/5 • $status"
-                                    } ?: "Enrolled ${completedStepKeys.size}/5 • Auto-capture ready"
+                                        "Enrolled ${completedStepKeys.size}/$totalSteps • $status"
+                                    } ?: "Enrolled ${completedStepKeys.size}/$totalSteps • Auto-capture ready"
                                     Surface(
                                         color = pillBg,
                                         shape = RoundedCornerShape(999.dp),

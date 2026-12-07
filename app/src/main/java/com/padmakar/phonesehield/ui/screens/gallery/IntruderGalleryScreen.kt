@@ -190,7 +190,7 @@ fun IntruderGalleryScreen(
             onCaptured = viewModel::onOwnerFaceCaptured,
             onError = viewModel::onOwnerEnrollFailed,
             onDismiss = viewModel::closeOwnerFaceEnrollment,
-            badgeLabel = "Guided Owner Face Enrollment (5 Angles)",
+            badgeLabel = "Guided Owner Face Enrollment (${OwnerEnrollmentStep.entries.size} Angles)",
             instructionText = "Center your face inside the oval with both eyes open.",
             shutterLabel = "Enroll Angle",
             isProcessing = uiState.isProcessingEnrollment,
@@ -201,7 +201,7 @@ fun IntruderGalleryScreen(
             onSelectEnrollmentStep = viewModel::selectEnrollmentStep,
             feedbackBannerText = uiState.enrollmentFeedback,
             feedbackIsError = uiState.enrollmentFeedbackIsError,
-            doneButtonLabel = "Done (${uiState.ownerFaceEnrolledCount}/5)",
+            doneButtonLabel = "Done (${uiState.ownerFaceEnrolledCount}/${OwnerEnrollmentStep.entries.size})",
             onDone = viewModel::closeOwnerFaceEnrollment,
         )
     }

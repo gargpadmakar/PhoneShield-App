@@ -49,31 +49,43 @@ enum class OwnerEnrollmentStep(
     STRAIGHT_FRONT(
         key = "front",
         shortTitle = "Straight Front",
-        badgeLabel = "Step 1/5 • Straight Front",
+        badgeLabel = "Step 1/7 • Straight Front",
         instruction = "Look straight at the front camera in clear, even light with both eyes open (face >= 25% width).",
     ),
     SLIGHT_LEFT(
         key = "slight_left",
         shortTitle = "Slight Left",
-        badgeLabel = "Step 2/5 • Slight Left",
+        badgeLabel = "Step 2/7 • Slight Left",
         instruction = "Turn your head slightly left (~10–15°, within ±18°) while keeping both eyes clearly open.",
     ),
     SLIGHT_RIGHT(
         key = "slight_right",
         shortTitle = "Slight Right",
-        badgeLabel = "Step 3/5 • Slight Right",
+        badgeLabel = "Step 3/7 • Slight Right",
         instruction = "Turn your head slightly right (~10–15°, within ±18°) while keeping both eyes clearly open.",
+    ),
+    SLIGHT_UP(
+        key = "slight_up",
+        shortTitle = "Look Up",
+        badgeLabel = "Step 4/7 • Look Up",
+        instruction = "Tilt your chin slightly up (~8–15°) while keeping both eyes clearly open.",
+    ),
+    SLIGHT_DOWN(
+        key = "slight_down",
+        shortTitle = "Look Down",
+        badgeLabel = "Step 5/7 • Look Down",
+        instruction = "Tilt your chin slightly down (~8–15°, like looking at phone on desk) with eyes open.",
     ),
     DIFFERENT_LIGHTING(
         key = "diff_lighting",
         shortTitle = "Alt Lighting",
-        badgeLabel = "Step 4/5 • Different Light",
+        badgeLabel = "Step 6/7 • Different Light",
         instruction = "Move to warmer, dimmer, or side lighting so unlocks stay reliable indoors and outdoors.",
     ),
     NATURAL_EXPRESSION(
         key = "expression",
         shortTitle = "Expression",
-        badgeLabel = "Step 5/5 • Expression",
+        badgeLabel = "Step 7/7 • Expression",
         instruction = "Capture a natural relaxed smile or neutral expression facing forward with both eyes open.",
     ),
 }
@@ -179,6 +191,16 @@ object FaceEnrollmentQualityGate {
         OwnerEnrollmentStep.SLIGHT_RIGHT.key -> when {
             yawDegrees > -7f -> "Turn head slightly right (~10°)"
             yawDegrees < -MAX_HEAD_YAW_DEGREES -> "Turn back slightly toward center"
+            else -> null
+        }
+        OwnerEnrollmentStep.SLIGHT_UP.key -> when {
+            pitchDegrees < 6f -> "Tilt chin slightly up (~10°)"
+            pitchDegrees > 18f -> "Lower chin slightly toward center"
+            else -> null
+        }
+        OwnerEnrollmentStep.SLIGHT_DOWN.key -> when {
+            pitchDegrees > -6f -> "Tilt chin slightly down (~10°)"
+            pitchDegrees < -18f -> "Raise chin slightly toward center"
             else -> null
         }
         OwnerEnrollmentStep.DIFFERENT_LIGHTING.key -> when {
