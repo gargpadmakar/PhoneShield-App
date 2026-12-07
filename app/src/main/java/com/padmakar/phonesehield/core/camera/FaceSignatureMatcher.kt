@@ -417,12 +417,12 @@ object FaceSignatureMatcher {
     const val NEAR_DUPLICATE_SIMILARITY_THRESHOLD = 0.965f
 
     /**
-     * Maps raw L2-normalized TFLite face cosine similarity to [0f..1f] confidence aligned with
+     * Maps raw L2-normalized MobileFaceNet cosine similarity to [0f..1f] confidence aligned with
      * Settings' `ownerMatchThresholdPercent` slider (50%–90%, default 65%).
-     * Raw cos 0.25 -> 50%, 0.37 -> 65%, 0.45 -> 75%, 0.57 -> 90%.
+     * Raw cos 0.50 -> 50%, 0.605 -> 65%, 0.675 -> 75%, 0.78 -> 90%.
      */
     fun calibrateTfliteCosineScore(rawCosine: Float): Float =
-        ((rawCosine + 0.15f) / 0.80f).coerceIn(0f, 1f)
+        ((rawCosine - 0.15f) / 0.70f).coerceIn(0f, 1f)
 
     private val ovalWeights16x16: FloatArray by lazy {
         FloatArray(VECTOR_LENGTH) { idx ->
