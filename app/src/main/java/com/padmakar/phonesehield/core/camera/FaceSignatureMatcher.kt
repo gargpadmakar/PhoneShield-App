@@ -991,29 +991,29 @@ object FaceSignatureMatcher {
                 )
                 val rawIdentityBlend = when {
                     hasHog && hasGeometry ->
-                        (0.42f * dogCosine) +
-                            (0.28f * csLbpCosine) +
-                            (0.14f * hogCosine) +
-                            (0.04f * lumaCosine) +
-                            (0.12f * geomSimilarity)
+                        (0.36f * dogCosine) +
+                            (0.22f * csLbpCosine) +
+                            (0.22f * hogCosine) +
+                            (0.10f * lumaCosine) +
+                            (0.10f * geomSimilarity)
                     hasHog ->
-                        (0.44f * dogCosine) +
-                            (0.30f * csLbpCosine) +
-                            (0.18f * hogCosine) +
-                            (0.08f * lumaCosine)
+                        (0.38f * dogCosine) +
+                            (0.24f * csLbpCosine) +
+                            (0.26f * hogCosine) +
+                            (0.12f * lumaCosine)
                     hasGeometry ->
-                        (0.48f * dogCosine) +
-                            (0.30f * csLbpCosine) +
-                            (0.08f * lumaCosine) +
+                        (0.44f * dogCosine) +
+                            (0.26f * csLbpCosine) +
+                            (0.16f * lumaCosine) +
                             (0.14f * geomSimilarity)
                     else ->
-                        (0.54f * dogCosine) +
-                            (0.36f * csLbpCosine) +
-                            (0.10f * lumaCosine)
+                        (0.50f * dogCosine) +
+                            (0.34f * csLbpCosine) +
+                            (0.16f * lumaCosine)
                 }.coerceIn(0f, 1f)
-                // Contrast-stretched calibration: suppresses strangers (0.55 -> ~51%, 0.65 -> ~65%)
-                // while keeping real-world Owner captures well separated (0.76+ -> 81%–95%).
-                ((rawIdentityBlend - 0.18f) / 0.72f).coerceIn(0f, 1f)
+                // Balanced calibration: keeps strangers below ~62% while preventing real-world
+                // angle/lighting shifts on the Owner from collapsing below threshold.
+                (rawIdentityBlend / 0.84f).coerceIn(0f, 1f)
             } else {
                 when {
                     hasHog && hasGeometry ->
@@ -1417,7 +1417,7 @@ object FaceSignatureMatcher {
         }
         val rms = sqrt(sqDist / a.size)
         // Calibrated RBF allowing natural expression/pitch drift on Owner while rejecting distinct proportions
-        return exp(-(rms * rms) / 0.016f).coerceIn(0f, 1f)
+        return exp(-(rms * rms) / 0.028f).coerceIn(0f, 1f)
     }
 }
 
