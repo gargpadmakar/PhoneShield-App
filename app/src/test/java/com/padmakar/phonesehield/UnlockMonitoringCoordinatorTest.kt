@@ -11,6 +11,7 @@ import com.padmakar.phonesehield.core.camera.UnlockCaptureAttemptResult
 import com.padmakar.phonesehield.core.camera.UnlockCaptureEnvironment
 import com.padmakar.phonesehield.core.camera.UnlockMonitoringCoordinator
 import com.padmakar.phonesehield.core.camera.UnlockPhotoCapturer
+import com.padmakar.phonesehield.core.security.DeviceDisconnectMotion
 import com.padmakar.phonesehield.core.security.DeviceTamperPosture
 import com.padmakar.phonesehield.domain.model.CaptureStatus
 import com.padmakar.phonesehield.domain.model.EventSeverity
@@ -43,13 +44,18 @@ class UnlockMonitoringCoordinatorTest {
         ),
         var keyguardLocked: Boolean = false,
         var tamperPosture: DeviceTamperPosture = DeviceTamperPosture(),
+        var disconnectMotion: DeviceDisconnectMotion = DeviceDisconnectMotion(),
+        var chargerConnected: Boolean = false,
     ) : UnlockCaptureEnvironment {
         val deletedPaths = mutableListOf<String>()
         private var counter = 0
 
         override fun getPermissionSnapshot(): PermissionReadinessSnapshot = currentSnapshot
         override fun isKeyguardLocked(): Boolean = keyguardLocked
+        override fun isChargerConnected(): Boolean = chargerConnected
         override suspend fun inspectTamperPosture(): DeviceTamperPosture = tamperPosture
+        override suspend fun inspectDisconnectMotion(): DeviceDisconnectMotion =
+            disconnectMotion.copy(posture = tamperPosture)
         override fun createCaptureFile(): File {
             counter++
             return tempFolder.newFile("unlock_$counter.jpg")
@@ -119,6 +125,7 @@ class UnlockMonitoringCoordinatorTest {
             nowMillis: Long,
             stepKey: String,
             stepTitle: String,
+            allowRelaxedQuality: Boolean,
         ): OwnerFaceExtractionResult = OwnerFaceExtractionResult.NoFaceDetected
     }
 
@@ -1102,8 +1109,9 @@ class UnlockMonitoringCoordinatorTest {
         assertEquals(1, notifier.alarms.size)
         assertEquals(1, notifier.alerts.size)
 
-        // 4. Device locked & camera FGS ineligible -> locked charger unplug sounds siren
+        // 4. Device locked, moved/unplugged & camera FGS ineligible -> locked charger unplug sounds siren
         env.keyguardLocked = true
+        env.disconnectMotion = DeviceDisconnectMotion(wasMoved = true)
         val lockedUnplug = coordinator.handleChargerDisconnected(timestampMillis = 230_000L, isCameraFgsEligible = false)
         assertEquals(EventSeverity.HIGH, lockedUnplug?.severity)
         assertEquals(2, notifier.alarms.size)
@@ -1117,4 +1125,343 @@ class UnlockMonitoringCoordinatorTest {
         assertEquals(3, notifier.alarms.size)
         assertEquals(3, notifier.alerts.size)
     }
+
+    @Test
+    fun `failed auth attempt immediately captures front photo to Intruder Vault and fires threshold siren`() = runTest {
+        val securityRepo = FakeSecurityRepository()
+        val prefsRepo = FakePreferencesRepository().apply {
+            setUnlockPhotoMonitoringEnabled(true)
+            setIntruderCaptureConsent(true)
+            setAutoSirenOnFailedAuth(true)
+            setFailedUnlockThreshold(2)
+        }
+        val env = FakeCaptureEnvironment(tempFolder, keyguardLocked = true)
+        val capturer = FakePhotoCapturer()
+        val notifier = RecordingAlertNotifier()
+        val coordinator = UnlockMonitoringCoordinator(
+            securityRepository = securityRepo,
+            preferencesRepository = prefsRepo,
+            environment = env,
+            capturer = capturer,
+            alertNotifier = notifier,
+        )
+
+        val firstAttempt = coordinator.handleFailedAuthAttempt(
+            timestampMillis = 10_000L,
+            failedCount = 1,
+            isCameraFgsEligible = true,
+        )
+        assertEquals(EventType.FAILED_AUTH, firstAttempt.eventType)
+        assertEquals(EventSeverity.HIGH, firstAttempt.severity)
+        assertEquals(CaptureStatus.CAPTURED, firstAttempt.captureStatus)
+        assertNotNull(firstAttempt.photoPath)
+        assertNotNull(firstAttempt.relatedPhotoId)
+        assertEquals(1, securityRepo.observeIntruderPhotos().first().size)
+        assertEquals(0, notifier.alarms.size)
+
+        // Attempt 2 after cooldown hits threshold -> CRITICAL + photo + siren + alert
+        val secondAttempt = coordinator.handleFailedAuthAttempt(
+            timestampMillis = 14_000L,
+            failedCount = 2,
+            isCameraFgsEligible = true,
+        )
+        assertEquals(EventSeverity.CRITICAL, secondAttempt.severity)
+        assertEquals(CaptureStatus.CAPTURED, secondAttempt.captureStatus)
+        assertEquals(2, securityRepo.observeIntruderPhotos().first().size)
+        assertEquals(2, securityRepo.observeUnlockAndCaptureEvents().first().size)
+        assertEquals(1, notifier.alarms.size)
+        assertEquals(1, notifier.alerts.size)
+    }
+
+    @Test
+    fun `charger disconnected while locked saves photo even without Owner Face or unclear frame`() = runTest {
+        val securityRepo = FakeSecurityRepository()
+        val prefsRepo = FakePreferencesRepository().apply {
+            setChargerUnplugAlertEnabled(true)
+            setIntruderCaptureConsent(true)
+            setAutoSirenOnStrangerDetected(true)
+        }
+        val env = FakeCaptureEnvironment(
+            tempFolder = tempFolder,
+            keyguardLocked = true,
+            disconnectMotion = DeviceDisconnectMotion(wasMoved = true),
+        )
+        val capturer = FakePhotoCapturer()
+        val notifier = RecordingAlertNotifier()
+        val coordinator = UnlockMonitoringCoordinator(
+            securityRepository = securityRepo,
+            preferencesRepository = prefsRepo,
+            environment = env,
+            capturer = capturer,
+            alertNotifier = notifier,
+        )
+
+        // No Owner Face enrolled yet, locked phone unplugged -> saves photo & sounds siren
+        val unplugNoProfile = coordinator.handleChargerDisconnected(timestampMillis = 50_000L, isCameraFgsEligible = true)
+        assertEquals(EventType.CHARGER_DISCONNECTED, unplugNoProfile?.eventType)
+        assertEquals(EventSeverity.HIGH, unplugNoProfile?.severity)
+        assertEquals(CaptureStatus.CAPTURED, unplugNoProfile?.captureStatus)
+        assertNotNull(unplugNoProfile?.photoPath)
+        assertEquals(1, securityRepo.observeIntruderPhotos().first().size)
+        assertEquals(1, notifier.alarms.size)
+
+        // Owner Face enrolled, locked phone unplugged, face unclear (off-angle) -> still preserves photo
+        prefsRepo.addOwnerFaceTemplate(sampleTemplate("owner-1"))
+        val verifier = FakeOwnerFaceVerifier { _, _, _ -> OwnerVerificationOutcome.NoClearFaceDetected }
+        val coordinatorWithVerifier = UnlockMonitoringCoordinator(
+            securityRepository = securityRepo,
+            preferencesRepository = prefsRepo,
+            environment = env,
+            capturer = capturer,
+            ownerFaceVerifier = verifier,
+            alertNotifier = notifier,
+        )
+        val unplugUnclearFace = coordinatorWithVerifier.handleChargerDisconnected(
+            timestampMillis = 60_000L,
+            isCameraFgsEligible = true,
+        )
+        assertEquals(CaptureStatus.CAPTURED, unplugUnclearFace?.captureStatus)
+        assertNotNull(unplugUnclearFace?.photoPath)
+        assertEquals(2, securityRepo.observeIntruderPhotos().first().size)
+        assertEquals(2, notifier.alarms.size)
+    }
+
+    @Test
+    fun `device shutdown while charging persists state, captures if locked, and pending boot unplug triggers follow-up photo`() = runTest {
+        val securityRepo = FakeSecurityRepository()
+        val prefsRepo = FakePreferencesRepository().apply {
+            setChargerUnplugAlertEnabled(true)
+            setUnlockPhotoMonitoringEnabled(true)
+            setIntruderCaptureConsent(true)
+            setIgnoreOwnerUnlocksEnabled(true)
+        }
+        val env = FakeCaptureEnvironment(
+            tempFolder = tempFolder,
+            keyguardLocked = false,
+            chargerConnected = true,
+        )
+        val capturer = FakePhotoCapturer()
+        val notifier = RecordingAlertNotifier()
+        val coordinator = UnlockMonitoringCoordinator(
+            securityRepository = securityRepo,
+            preferencesRepository = prefsRepo,
+            environment = env,
+            capturer = capturer,
+            alertNotifier = notifier,
+        )
+
+        coordinator.handleChargerConnected(timestampMillis = 10_000L)
+        assertTrue(prefsRepo.observePreferences().first().chargerArmedWhilePlugged)
+
+        // Unlocked shutdown while charging -> persists shutdownWhileChargingAtMillis cleanly
+        coordinator.handleDeviceShutdown(timestampMillis = 20_000L, isCameraFgsEligible = true)
+        val persisted = prefsRepo.observePreferences().first()
+        assertEquals(20_000L, persisted.shutdownWhileChargingAtMillis)
+        assertTrue(persisted.chargerArmedWhilePlugged)
+
+        // Simulate BootCompletedReceiver detecting charger removed while powered off -> queues follow-up photo
+        prefsRepo.setChargerPowerSnapshot(
+            armedWhilePlugged = false,
+            shutdownWhileChargingAtMillis = 0L,
+            pendingTamperPhotoCapture = true,
+        )
+        env.keyguardLocked = false
+        env.chargerConnected = false
+        val followUpUnlock = coordinator.handleDeviceUnlock(timestampMillis = 90_000L, isCameraFgsEligible = true)
+        assertEquals(EventType.INTRUDER_CAPTURE, followUpUnlock.eventType)
+        assertEquals(EventSeverity.HIGH, followUpUnlock.severity)
+        assertEquals(CaptureStatus.CAPTURED, followUpUnlock.captureStatus)
+        assertNotNull(followUpUnlock.photoPath)
+        assertEquals(false, prefsRepo.observePreferences().first().pendingChargerTamperPhotoCapture)
+    }
+
+    @Test
+    fun `wall adapter power off with stationary phone suppresses alarm across no-face, dark room, and no-camera`() = runTest {
+        val securityRepo = FakeSecurityRepository()
+        val prefsRepo = FakePreferencesRepository().apply {
+            setChargerUnplugAlertEnabled(true)
+            setIgnoreStationaryPowerOffEnabled(true)
+            setIntruderCaptureConsent(true)
+            setAutoSirenOnStrangerDetected(true)
+            addOwnerFaceTemplate(sampleTemplate("owner-1"))
+        }
+        val env = FakeCaptureEnvironment(
+            tempFolder = tempFolder,
+            keyguardLocked = true,
+            disconnectMotion = DeviceDisconnectMotion(wasMoved = false, hasMotionSample = true),
+        )
+        val capturer = FakePhotoCapturer()
+        var currentOutcome: OwnerVerificationOutcome = OwnerVerificationOutcome.NoClearFaceDetected
+        val verifier = FakeOwnerFaceVerifier { _, _, _ -> currentOutcome }
+        val notifier = RecordingAlertNotifier()
+        val coordinator = UnlockMonitoringCoordinator(
+            securityRepository = securityRepo,
+            preferencesRepository = prefsRepo,
+            environment = env,
+            capturer = capturer,
+            ownerFaceVerifier = verifier,
+            alertNotifier = notifier,
+        )
+
+        // 1. Stationary table + ceiling visible (NoClearFaceDetected) -> INFO log, no siren, no vault photo
+        val ceilingEvent = coordinator.handleChargerDisconnected(timestampMillis = 30_000L, isCameraFgsEligible = true)
+        assertEquals(EventSeverity.INFO, ceilingEvent?.severity)
+        assertEquals(CaptureStatus.SKIPPED, ceilingEvent?.captureStatus)
+        assertTrue(ceilingEvent?.title?.contains("Stationary", ignoreCase = true) == true)
+        assertEquals(0, notifier.alarms.size)
+        assertEquals(0, securityRepo.observeIntruderPhotos().first().size)
+
+        // 2. Stationary table in dark bedroom (isDarkCovered = true) -> INFO log, no siren, no vault photo
+        currentOutcome = OwnerVerificationOutcome.CameraObstructed(reason = "Dark lens", isDarkCovered = true)
+        val darkEvent = coordinator.handleChargerDisconnected(timestampMillis = 40_000L, isCameraFgsEligible = true)
+        assertEquals(EventSeverity.INFO, darkEvent?.severity)
+        assertEquals(CaptureStatus.SKIPPED, darkEvent?.captureStatus)
+        assertEquals(0, notifier.alarms.size)
+        assertEquals(0, securityRepo.observeIntruderPhotos().first().size)
+
+        // 3. Stationary table + camera FGS ineligible -> INFO log, no siren, no pending tamper queued
+        val noCameraEvent = coordinator.handleChargerDisconnected(timestampMillis = 50_000L, isCameraFgsEligible = false)
+        assertEquals(EventSeverity.INFO, noCameraEvent?.severity)
+        assertEquals(CaptureStatus.SKIPPED, noCameraEvent?.captureStatus)
+        assertEquals(0, notifier.alarms.size)
+        assertFalse(prefsRepo.observePreferences().first().pendingChargerTamperPhotoCapture)
+
+        // 4. Stationary table + warm finger placed directly on camera lens -> genuine tamper -> alarms!
+        currentOutcome = OwnerVerificationOutcome.CameraObstructed(reason = "Finger over camera", isDarkCovered = false)
+        val fingerTamperEvent = coordinator.handleChargerDisconnected(timestampMillis = 60_000L, isCameraFgsEligible = true)
+        assertEquals(EventSeverity.HIGH, fingerTamperEvent?.severity)
+        assertEquals(CaptureStatus.CAPTURED, fingerTamperEvent?.captureStatus)
+        assertEquals(1, notifier.alarms.size)
+    }
+
+    @Test
+    fun `failed auth attempt suppresses siren and clears pending alert when enrolled owner face matches`() = runTest {
+        val securityRepo = FakeSecurityRepository()
+        val prefsRepo = FakePreferencesRepository().apply {
+            setUnlockPhotoMonitoringEnabled(true)
+            setIntruderCaptureConsent(true)
+            setIgnoreOwnerUnlocksEnabled(true)
+            setAutoSirenOnFailedAuth(true)
+            setFailedUnlockThreshold(2)
+            addOwnerFaceTemplate(sampleTemplate("owner-1"))
+        }
+        val env = FakeCaptureEnvironment(tempFolder, keyguardLocked = true)
+        val capturer = FakePhotoCapturer()
+        val verifier = FakeOwnerFaceVerifier { _, _, _ ->
+            OwnerVerificationOutcome.OwnerMatched(
+                bestScore = 0.89f,
+                matchedTemplateId = "owner-1",
+                thresholdUsed = 0.65f,
+            )
+        }
+        val notifier = RecordingAlertNotifier()
+        val coordinator = UnlockMonitoringCoordinator(
+            securityRepository = securityRepo,
+            preferencesRepository = prefsRepo,
+            environment = env,
+            capturer = capturer,
+            ownerFaceVerifier = verifier,
+            alertNotifier = notifier,
+        )
+
+        // Attempt 1: owner matched -> INFO + SKIPPED + alarm suppressed + pending failed-auth cleared
+        val firstAttempt = coordinator.handleFailedAuthAttempt(
+            timestampMillis = 10_000L,
+            failedCount = 1,
+            isCameraFgsEligible = true,
+        )
+        assertEquals(EventType.FAILED_AUTH, firstAttempt.eventType)
+        assertEquals(EventSeverity.INFO, firstAttempt.severity)
+        assertEquals(CaptureStatus.SKIPPED, firstAttempt.captureStatus)
+        assertEquals(0, securityRepo.observeIntruderPhotos().first().size)
+        assertEquals(0, notifier.alarms.size)
+        assertEquals(0, notifier.alerts.size)
+        assertEquals(1, notifier.ownerStopCount)
+        assertEquals(0L, prefsRepo.observePreferences().first().lastFailedAuthAtMillis)
+
+        // Attempt 2 rapidly crosses threshold (within 3s cooldown) -> bypasses cooldown to verify face, still suppresses siren for Owner
+        val secondAttempt = coordinator.handleFailedAuthAttempt(
+            timestampMillis = 11_500L,
+            failedCount = 2,
+            isCameraFgsEligible = true,
+        )
+        assertEquals(EventSeverity.INFO, secondAttempt.severity)
+        assertEquals(CaptureStatus.SKIPPED, secondAttempt.captureStatus)
+        assertEquals(0, securityRepo.observeIntruderPhotos().first().size)
+        assertEquals(0, notifier.alarms.size)
+        assertEquals(0, notifier.alerts.size)
+        assertEquals(2, notifier.ownerStopCount)
+        assertEquals(0L, prefsRepo.observePreferences().first().lastFailedAuthAtMillis)
+
+        // Attempt 3 with ignoreOwnerUnlocksEnabled = false -> saves reviewed INFO photo, still zero alarms
+        prefsRepo.setIgnoreOwnerUnlocksEnabled(false)
+        val thirdAttempt = coordinator.handleFailedAuthAttempt(
+            timestampMillis = 15_000L,
+            failedCount = 3,
+            isCameraFgsEligible = true,
+        )
+        assertEquals(EventSeverity.INFO, thirdAttempt.severity)
+        assertEquals(CaptureStatus.CAPTURED, thirdAttempt.captureStatus)
+        assertNotNull(thirdAttempt.photoPath)
+        val savedPhotos = securityRepo.observeIntruderPhotos().first()
+        assertEquals(1, savedPhotos.size)
+        assertTrue(savedPhotos.first().isReviewed)
+        assertEquals(0, notifier.alarms.size)
+        assertEquals(0, notifier.alerts.size)
+    }
+
+    @Test
+    fun `failed auth attempt with enrolled owner face fires siren and saves photo when stranger is detected`() = runTest {
+        val securityRepo = FakeSecurityRepository()
+        val prefsRepo = FakePreferencesRepository().apply {
+            setUnlockPhotoMonitoringEnabled(true)
+            setIntruderCaptureConsent(true)
+            setIgnoreOwnerUnlocksEnabled(true)
+            setAutoSirenOnFailedAuth(true)
+            setFailedUnlockThreshold(2)
+            addOwnerFaceTemplate(sampleTemplate("owner-1"))
+        }
+        val env = FakeCaptureEnvironment(tempFolder, keyguardLocked = true)
+        val capturer = FakePhotoCapturer()
+        val verifier = FakeOwnerFaceVerifier { _, _, _ ->
+            OwnerVerificationOutcome.StrangerDetected(
+                bestScore = 0.28f,
+                facesDetected = 1,
+                thresholdUsed = 0.65f,
+            )
+        }
+        val notifier = RecordingAlertNotifier()
+        val coordinator = UnlockMonitoringCoordinator(
+            securityRepository = securityRepo,
+            preferencesRepository = prefsRepo,
+            environment = env,
+            capturer = capturer,
+            ownerFaceVerifier = verifier,
+            alertNotifier = notifier,
+        )
+
+        val firstAttempt = coordinator.handleFailedAuthAttempt(
+            timestampMillis = 20_000L,
+            failedCount = 1,
+            isCameraFgsEligible = true,
+        )
+        assertEquals(EventSeverity.HIGH, firstAttempt.severity)
+        assertEquals(CaptureStatus.CAPTURED, firstAttempt.captureStatus)
+        assertEquals("Failed Auth: Stranger Detected", firstAttempt.title)
+        assertEquals(1, securityRepo.observeIntruderPhotos().first().size)
+        assertEquals(0, notifier.alarms.size)
+
+        val secondAttempt = coordinator.handleFailedAuthAttempt(
+            timestampMillis = 21_500L,
+            failedCount = 2,
+            isCameraFgsEligible = true,
+        )
+        assertEquals(EventSeverity.CRITICAL, secondAttempt.severity)
+        assertEquals(CaptureStatus.CAPTURED, secondAttempt.captureStatus)
+        assertEquals("Failed Auth: Stranger Detected", secondAttempt.title)
+        assertEquals(2, securityRepo.observeIntruderPhotos().first().size)
+        assertEquals(1, notifier.alarms.size)
+        assertEquals(1, notifier.alerts.size)
+    }
 }
+

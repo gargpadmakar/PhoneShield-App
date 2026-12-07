@@ -173,6 +173,7 @@ interface SecurityEventDao {
         """
         SELECT * FROM security_events
         WHERE eventType IN ('DEVICE_UNLOCK', 'INTRUDER_CAPTURE', 'OWNER_VERIFIED_WITH_OTHERS')
+           OR (eventType IN ('FAILED_AUTH', 'CHARGER_DISCONNECTED') AND (relatedPhotoId IS NOT NULL OR captureStatus IS NOT NULL))
         ORDER BY timestampMillis DESC
         """
     )

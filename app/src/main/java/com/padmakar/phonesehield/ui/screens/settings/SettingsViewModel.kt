@@ -199,7 +199,16 @@ class SettingsViewModel @Inject constructor(
     }
 
     fun setChargerUnplugAlertEnabled(enabled: Boolean) {
-        viewModelScope.launch { preferencesRepository.setChargerUnplugAlertEnabled(enabled) }
+        viewModelScope.launch {
+            preferencesRepository.setChargerUnplugAlertEnabled(enabled)
+            if (enabled) {
+                unlockMonitoringCoordinator.syncInitialPowerState()
+            }
+        }
+    }
+
+    fun setIgnoreStationaryPowerOffEnabled(enabled: Boolean) {
+        viewModelScope.launch { preferencesRepository.setIgnoreStationaryPowerOffEnabled(enabled) }
     }
 
     fun setAutoSirenOnFailedAuth(enabled: Boolean) {

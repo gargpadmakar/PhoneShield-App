@@ -126,7 +126,9 @@ class FakeSecurityRepository : SecurityRepository {
             list.filter {
                 it.eventType == EventType.DEVICE_UNLOCK ||
                     it.eventType == EventType.INTRUDER_CAPTURE ||
-                    it.eventType == EventType.OWNER_VERIFIED_WITH_OTHERS
+                    it.eventType == EventType.OWNER_VERIFIED_WITH_OTHERS ||
+                    ((it.eventType == EventType.FAILED_AUTH || it.eventType == EventType.CHARGER_DISCONNECTED) &&
+                        (it.relatedPhotoId != null || it.captureStatus != null))
             }.sortedByDescending { it.timestampMillis }
         }
 
@@ -491,7 +493,28 @@ class FakePreferencesRepository : PreferencesRepository {
     }
 
     override suspend fun setChargerUnplugAlertEnabled(enabled: Boolean) {
-        prefsFlow.value = prefsFlow.value.copy(chargerUnplugAlertEnabled = enabled)
+        prefsFlow.value = prefsFlow.value.copy(
+            chargerUnplugAlertEnabled = enabled,
+            chargerArmedWhilePlugged = if (enabled) prefsFlow.value.chargerArmedWhilePlugged else false,
+            shutdownWhileChargingAtMillis = if (enabled) prefsFlow.value.shutdownWhileChargingAtMillis else 0L,
+            pendingChargerTamperPhotoCapture = if (enabled) prefsFlow.value.pendingChargerTamperPhotoCapture else false,
+        )
+    }
+
+    override suspend fun setIgnoreStationaryPowerOffEnabled(enabled: Boolean) {
+        prefsFlow.value = prefsFlow.value.copy(ignoreStationaryPowerOffEnabled = enabled)
+    }
+
+    override suspend fun setChargerPowerSnapshot(
+        armedWhilePlugged: Boolean,
+        shutdownWhileChargingAtMillis: Long,
+        pendingTamperPhotoCapture: Boolean,
+    ) {
+        prefsFlow.value = prefsFlow.value.copy(
+            chargerArmedWhilePlugged = armedWhilePlugged,
+            shutdownWhileChargingAtMillis = shutdownWhileChargingAtMillis,
+            pendingChargerTamperPhotoCapture = pendingTamperPhotoCapture,
+        )
     }
 
     override suspend fun setPackageTrusted(packageName: String, trusted: Boolean) {

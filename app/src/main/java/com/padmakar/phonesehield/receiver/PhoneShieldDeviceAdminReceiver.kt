@@ -5,6 +5,7 @@ import android.app.admin.DevicePolicyManager
 import android.content.Context
 import android.content.Intent
 import android.os.UserHandle
+import com.padmakar.phonesehield.core.camera.UnlockMonitoringCoordinator
 import com.padmakar.phonesehield.core.notification.PhoneShieldNotificationManager
 import com.padmakar.phonesehield.core.security.AntiTheftAlarmManager
 import com.padmakar.phonesehield.domain.model.DetectionMethod
@@ -13,6 +14,7 @@ import com.padmakar.phonesehield.domain.model.EventType
 import com.padmakar.phonesehield.domain.model.SecurityEvent
 import com.padmakar.phonesehield.domain.repository.PreferencesRepository
 import com.padmakar.phonesehield.domain.repository.SecurityRepository
+import com.padmakar.phonesehield.service.MonitoringController
 import dagger.hilt.EntryPoint
 import dagger.hilt.InstallIn
 import dagger.hilt.android.EntryPointAccessors
@@ -22,6 +24,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
 
 class PhoneShieldDeviceAdminReceiver : DeviceAdminReceiver() {
 
@@ -32,6 +35,8 @@ class PhoneShieldDeviceAdminReceiver : DeviceAdminReceiver() {
         fun preferencesRepository(): PreferencesRepository
         fun notificationManager(): PhoneShieldNotificationManager
         fun antiTheftAlarmManager(): AntiTheftAlarmManager
+        fun unlockMonitoringCoordinator(): UnlockMonitoringCoordinator
+        fun monitoringController(): MonitoringController
     }
 
     private fun entryPoint(context: Context): DeviceAdminEntryPoint =
@@ -95,35 +100,41 @@ class PhoneShieldDeviceAdminReceiver : DeviceAdminReceiver() {
                 val nowMillis = System.currentTimeMillis()
                 val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE) as? DevicePolicyManager
                 val failedCount = runCatching { dpm?.currentFailedPasswordAttempts ?: 1 }.getOrDefault(1)
-                ep.preferencesRepository().setLastFailedAuthAtMillis(nowMillis)
-                val prefs = ep.preferencesRepository().observePreferences().first()
-                val reachedThreshold = failedCount >= prefs.failedUnlockThreshold
-
-                ep.securityRepository().recordSecurityEvent(
-                    SecurityEvent(
-                        title = "Failed Authentication Callback",
-                        description = "Android reported a failed device unlock attempt (#$failedCount). No PIN, password, or pattern data was accessed.",
-                        eventType = EventType.FAILED_AUTH,
-                        detectionMethod = DetectionMethod.DETECTED,
-                        severity = if (reachedThreshold) EventSeverity.CRITICAL else EventSeverity.HIGH,
-                        sourceModule = "DeviceAdminReceiver",
+                val handled = withTimeoutOrNull(7_500L) {
+                    ep.unlockMonitoringCoordinator().handleFailedAuthAttempt(
                         timestampMillis = nowMillis,
-                        metadataNote = "Consecutive failed attempts reported by DevicePolicyManager: $failedCount",
-                    )
-                )
-
-                if (reachedThreshold && prefs.autoSirenOnFailedAuth) {
-                    ep.antiTheftAlarmManager().startAlarm(
-                        reason = "Failed unlock threshold ($failedCount attempts) exceeded.",
+                        failedCount = failedCount,
+                        isCameraFgsEligible = ep.monitoringController().isCameraFgsActive.value,
                     )
                 }
-
-                if (reachedThreshold && prefs.suspiciousAlertsEnabled && prefs.notificationsEnabled) {
-                    ep.notificationManager().postSecurityAlert(
-                        title = "Suspicious Unlock Attempts ($failedCount)",
-                        body = "DeviceAdminReceiver reported $failedCount failed unlock attempts. Open PhoneShield to review activity.",
-                        includeStopAlarmAction = prefs.autoSirenOnFailedAuth,
+                if (handled == null) {
+                    ep.preferencesRepository().setLastFailedAuthAtMillis(nowMillis)
+                    val prefs = ep.preferencesRepository().observePreferences().first()
+                    val reachedThreshold = failedCount >= prefs.failedUnlockThreshold
+                    ep.securityRepository().recordSecurityEvent(
+                        SecurityEvent(
+                            title = "Failed Authentication Callback",
+                            description = "Android reported a failed device unlock attempt (#$failedCount). No PIN, password, or pattern data was accessed.",
+                            eventType = EventType.FAILED_AUTH,
+                            detectionMethod = DetectionMethod.DETECTED,
+                            severity = if (reachedThreshold) EventSeverity.CRITICAL else EventSeverity.HIGH,
+                            sourceModule = "DeviceAdminReceiver",
+                            timestampMillis = nowMillis,
+                            metadataNote = "Consecutive failed attempts reported by DevicePolicyManager: $failedCount",
+                        )
                     )
+                    if (reachedThreshold && prefs.autoSirenOnFailedAuth) {
+                        ep.antiTheftAlarmManager().startAlarm(
+                            reason = "Failed unlock threshold ($failedCount attempts) exceeded.",
+                        )
+                    }
+                    if (reachedThreshold && prefs.suspiciousAlertsEnabled && prefs.notificationsEnabled) {
+                        ep.notificationManager().postSecurityAlert(
+                            title = "Suspicious Unlock Attempts ($failedCount)",
+                            body = "DeviceAdminReceiver reported $failedCount failed unlock attempts. Open PhoneShield to review activity.",
+                            includeStopAlarmAction = prefs.autoSirenOnFailedAuth,
+                        )
+                    }
                 }
             } finally {
                 pendingResult.finish()

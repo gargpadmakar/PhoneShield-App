@@ -811,4 +811,44 @@ class FaceSignatureMatcherTest {
         assertTrue(obstructedWins is OwnerVerificationOutcome.CameraObstructed)
         assertEquals("/tmp/o2.jpg", obstructedPath)
     }
+
+    @Test
+    fun `relaxed vault quality gate accepts valid real-world unlock frames while strict enrollment blocks them`() {
+        val strictRejected = FaceEnrollmentQualityGate.evaluate(
+            facesDetected = 1,
+            faceBoxWidthPx = 190,
+            frameWidthPx = 1000,
+            yawDegrees = 24f,
+            rollDegrees = -14f,
+            leftEyeOpenProb = 0.45f,
+            rightEyeOpenProb = 0.50f,
+            allowRelaxedQuality = false,
+        )
+        assertTrue(strictRejected is FaceEnrollmentQualityResult.Rejected)
+
+        val vaultAccepted = FaceEnrollmentQualityGate.evaluate(
+            facesDetected = 1,
+            faceBoxWidthPx = 190,
+            frameWidthPx = 1000,
+            yawDegrees = 24f,
+            rollDegrees = -14f,
+            leftEyeOpenProb = 0.45f,
+            rightEyeOpenProb = 0.50f,
+            allowRelaxedQuality = true,
+        )
+        assertTrue(vaultAccepted is FaceEnrollmentQualityResult.Accepted)
+
+        // Multi-face frames are ALWAYS rejected even in relaxed mode
+        val vaultMultiRejected = FaceEnrollmentQualityGate.evaluate(
+            facesDetected = 2,
+            faceBoxWidthPx = 300,
+            frameWidthPx = 1000,
+            yawDegrees = 0f,
+            rollDegrees = 0f,
+            leftEyeOpenProb = 0.9f,
+            rightEyeOpenProb = 0.9f,
+            allowRelaxedQuality = true,
+        )
+        assertTrue(vaultMultiRejected is FaceEnrollmentQualityResult.Rejected)
+    }
 }

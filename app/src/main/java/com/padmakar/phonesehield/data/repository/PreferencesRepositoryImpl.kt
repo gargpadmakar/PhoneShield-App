@@ -59,6 +59,19 @@ class PreferencesRepositoryImpl @Inject constructor(
     override suspend fun setChargerUnplugAlertEnabled(enabled: Boolean) =
         dataSource.setChargerUnplugAlertEnabled(enabled)
 
+    override suspend fun setIgnoreStationaryPowerOffEnabled(enabled: Boolean) =
+        dataSource.setIgnoreStationaryPowerOffEnabled(enabled)
+
+    override suspend fun setChargerPowerSnapshot(
+        armedWhilePlugged: Boolean,
+        shutdownWhileChargingAtMillis: Long,
+        pendingTamperPhotoCapture: Boolean,
+    ) = dataSource.setChargerPowerSnapshot(
+        armedWhilePlugged = armedWhilePlugged,
+        shutdownWhileChargingAtMillis = shutdownWhileChargingAtMillis,
+        pendingTamperPhotoCapture = pendingTamperPhotoCapture,
+    )
+
     override suspend fun setPackageTrusted(packageName: String, trusted: Boolean) =
         dataSource.setPackageTrusted(packageName, trusted)
 

@@ -96,6 +96,9 @@ class PhoneShieldMonitoringService : Service() {
         val now = System.currentTimeMillis()
         serviceScope.launch {
             securityRepository.updateMonitoringStarted(now)
+            runCatching {
+                unlockMonitoringCoordinator.syncInitialPowerState()
+            }
             securityRepository.recordSecurityEvent(
                 SecurityEvent(
                     title = "Device Monitoring Started",
@@ -260,13 +263,30 @@ class PhoneShieldMonitoringService : Service() {
                     }
                 }
             },
+            onSystemAction = { action, timestamp ->
+                serviceScope.launch {
+                    when (action) {
+                        Intent.ACTION_POWER_CONNECTED -> {
+                            unlockMonitoringCoordinator.handleChargerConnected(timestamp)
+                        }
+                        Intent.ACTION_SHUTDOWN -> {
+                            unlockMonitoringCoordinator.handleDeviceShutdown(
+                                timestampMillis = timestamp,
+                                isCameraFgsEligible = isCameraFgsActive,
+                            )
+                        }
+                    }
+                }
+            },
         )
 
         val filter = IntentFilter().apply {
             addAction(Intent.ACTION_SCREEN_ON)
             addAction(Intent.ACTION_SCREEN_OFF)
             addAction(Intent.ACTION_USER_PRESENT)
+            addAction(Intent.ACTION_POWER_CONNECTED)
             addAction(Intent.ACTION_POWER_DISCONNECTED)
+            addAction(Intent.ACTION_SHUTDOWN)
         }
         ContextCompat.registerReceiver(
             this,

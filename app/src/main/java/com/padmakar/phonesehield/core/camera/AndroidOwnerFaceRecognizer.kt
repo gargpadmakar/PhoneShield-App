@@ -94,9 +94,10 @@ class AndroidOwnerFaceRecognizer @Inject constructor(
                 val evaluatedFaces = ArrayList<DetectedFaceVerification>(mlFaces.size)
                 for (face in mlFaces) {
                     val box = face.boundingBox
-                    val features = extractMlKitProbeFeatures(oriented, face) ?: continue
-                    val clarityGrid = features.hogGrid24x24 ?: features.lumaGrid16x16
-                    val claritySide = if (features.hogGrid24x24 != null) {
+                    val probes = extractMlKitProbeVariants(oriented, face)
+                    val primary = probes.firstOrNull() ?: continue
+                    val clarityGrid = primary.hogGrid24x24 ?: primary.lumaGrid16x16
+                    val claritySide = if (primary.hogGrid24x24 != null) {
                         FaceSignatureMatcher.HOG_GRID_SIZE
                     } else {
                         FaceSignatureMatcher.GRID_SIZE
@@ -111,10 +112,18 @@ class AndroidOwnerFaceRecognizer @Inject constructor(
                     )
                     if (!isClear) continue
 
-                    val (bestScore, matchedTemplateId) = FaceSignatureMatcher.scoreProbeAgainstTemplates(
-                        probe = features,
-                        templates = templates,
-                    )
+                    var bestScore = 0f
+                    var matchedTemplateId = ""
+                    for (variant in probes) {
+                        val (score, templateId) = FaceSignatureMatcher.scoreProbeAgainstTemplates(
+                            probe = variant,
+                            templates = templates,
+                        )
+                        if (score > bestScore) {
+                            bestScore = score
+                            matchedTemplateId = templateId
+                        }
+                    }
                     evaluatedFaces += DetectedFaceVerification(
                         bestScore = bestScore,
                         matchedTemplateId = matchedTemplateId,
@@ -227,6 +236,7 @@ class AndroidOwnerFaceRecognizer @Inject constructor(
         nowMillis: Long,
         stepKey: String,
         stepTitle: String,
+        allowRelaxedQuality: Boolean,
     ): OwnerFaceExtractionResult = withContext(Dispatchers.Default) {
         val oriented = decodeOrientedArgbBitmap(filePath)
             ?: return@withContext OwnerFaceExtractionResult.Error("Unable to read front-camera image file.")
@@ -250,6 +260,7 @@ class AndroidOwnerFaceRecognizer @Inject constructor(
                     rollDegrees = face.headEulerAngleZ,
                     leftEyeOpenProb = face.leftEyeOpenProbability,
                     rightEyeOpenProb = face.rightEyeOpenProbability,
+                    allowRelaxedQuality = allowRelaxedQuality,
                 )
                 val acceptedQuality = when (qualityGate) {
                     is FaceEnrollmentQualityResult.Accepted -> qualityGate
@@ -398,6 +409,116 @@ class AndroidOwnerFaceRecognizer @Inject constructor(
                 }
         }
     }.getOrNull()
+
+    private fun extractMlKitProbeVariants(
+        bitmap: Bitmap,
+        face: Face,
+    ): List<ProbeFaceFeatures> {
+        val box = face.boundingBox
+        if (box.width() < 24 || box.height() < 24) return emptyList()
+
+        val leftEye = face.getLandmark(FaceLandmark.LEFT_EYE)?.position
+        val rightEye = face.getLandmark(FaceLandmark.RIGHT_EYE)?.position
+        val noseBase = face.getLandmark(FaceLandmark.NOSE_BASE)?.position
+        val mouthLeft = face.getLandmark(FaceLandmark.MOUTH_LEFT)?.position
+        val mouthRight = face.getLandmark(FaceLandmark.MOUTH_RIGHT)?.position
+        val leftCheek = face.getLandmark(FaceLandmark.LEFT_CHEEK)?.position
+        val rightCheek = face.getLandmark(FaceLandmark.RIGHT_CHEEK)?.position
+
+        val alignedCrop = if (leftEye != null && rightEye != null &&
+            hypot(rightEye.x - leftEye.x, rightEye.y - leftEye.y) >= 8f
+        ) {
+            alignByEyeCenters(bitmap = bitmap, leftEye = leftEye, rightEye = rightEye)
+        } else {
+            alignByBoundingBox(bitmap = bitmap, box = box, rollDegrees = -face.headEulerAngleZ)
+        } ?: return emptyList()
+
+        return try {
+            val luma112 = readNormalizedLumaArray(alignedCrop, ALIGNED_CROP_SIZE)
+            val geometry = computeLandmarkGeometryVector(
+                box = box,
+                leftEye = leftEye,
+                rightEye = rightEye,
+                noseBase = noseBase,
+                mouthLeft = mouthLeft,
+                mouthRight = mouthRight,
+                leftCheek = leftCheek,
+                rightCheek = rightCheek,
+            )
+            val deepPair = tfliteEmbedder.extractEmbeddingPair(alignedCrop)
+            val engine = if (deepPair != null) {
+                OwnerFaceTemplate.ENGINE_TFLITE_ML_KIT
+            } else {
+                OwnerFaceTemplate.ENGINE_ML_KIT
+            }
+            val baseProbe = ProbeFaceFeatures(
+                lumaGrid16x16 = areaDownsample(luma112, ALIGNED_CROP_SIZE, FaceSignatureMatcher.GRID_SIZE),
+                hogGrid24x24 = areaDownsample(luma112, ALIGNED_CROP_SIZE, FaceSignatureMatcher.HOG_GRID_SIZE),
+                lumaGrid48x48 = areaDownsample(luma112, ALIGNED_CROP_SIZE, FaceSignatureMatcher.IDENTITY_GRID_SIZE),
+                geometryVector = geometry,
+                deepEmbedding = deepPair?.direct.orEmpty(),
+                mirroredDeepEmbedding = deepPair?.mirrored.orEmpty(),
+                detectorEngine = engine,
+            )
+            if (deepPair != null) {
+                return listOf(baseProbe)
+            }
+            // Small sub-pixel alignment jitter variants absorb natural head pitch/nod & eye-landmark jitter (~3% shift)
+            val jitterOffsets = listOf(
+                0f to -3.5f,
+                0f to 3.5f,
+                -3.0f to 0f,
+                3.0f to 0f,
+            )
+            buildList(1 + jitterOffsets.size) {
+                add(baseProbe)
+                for ((dx, dy) in jitterOffsets) {
+                    val shifted112 = shiftLuma112(luma112, ALIGNED_CROP_SIZE, dx, dy)
+                    add(
+                        ProbeFaceFeatures(
+                            lumaGrid16x16 = areaDownsample(shifted112, ALIGNED_CROP_SIZE, FaceSignatureMatcher.GRID_SIZE),
+                            hogGrid24x24 = areaDownsample(shifted112, ALIGNED_CROP_SIZE, FaceSignatureMatcher.HOG_GRID_SIZE),
+                            lumaGrid48x48 = areaDownsample(shifted112, ALIGNED_CROP_SIZE, FaceSignatureMatcher.IDENTITY_GRID_SIZE),
+                            geometryVector = geometry,
+                            detectorEngine = engine,
+                        )
+                    )
+                }
+            }
+        } finally {
+            alignedCrop.recycle()
+        }
+    }
+
+    private fun shiftLuma112(
+        src: FloatArray,
+        side: Int,
+        dx: Float,
+        dy: Float,
+    ): FloatArray {
+        val out = FloatArray(side * side)
+        val maxIdx = side - 1
+        for (y in 0 until side) {
+            val sy = (y + dy).coerceIn(0f, maxIdx.toFloat())
+            val y0 = sy.toInt().coerceIn(0, maxIdx)
+            val y1 = (y0 + 1).coerceAtMost(maxIdx)
+            val wy = sy - y0
+            for (x in 0 until side) {
+                val sx = (x + dx).coerceIn(0f, maxIdx.toFloat())
+                val x0 = sx.toInt().coerceIn(0, maxIdx)
+                val x1 = (x0 + 1).coerceAtMost(maxIdx)
+                val wx = sx - x0
+                val v00 = src[y0 * side + x0]
+                val v10 = src[y0 * side + x1]
+                val v01 = src[y1 * side + x0]
+                val v11 = src[y1 * side + x1]
+                val top = v00 * (1f - wx) + v10 * wx
+                val bottom = v01 * (1f - wx) + v11 * wx
+                out[y * side + x] = top * (1f - wy) + bottom * wy
+            }
+        }
+        return out
+    }
 
     private fun extractMlKitProbeFeatures(
         bitmap: Bitmap,

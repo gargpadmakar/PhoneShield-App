@@ -38,6 +38,10 @@ class SecurityPreferencesDataSource @Inject constructor(
         val ANTI_TAMPER_COVER_OR_FLIP = booleanPreferencesKey("anti_tamper_cover_or_flip")
         val STRICT_OWNER_FACE_REQUIRED = booleanPreferencesKey("strict_owner_face_required")
         val CHARGER_UNPLUG_ALERT_ENABLED = booleanPreferencesKey("charger_unplug_alert_enabled")
+        val IGNORE_STATIONARY_POWER_OFF_ENABLED = booleanPreferencesKey("ignore_stationary_power_off_enabled")
+        val CHARGER_ARMED_WHILE_PLUGGED = booleanPreferencesKey("charger_armed_while_plugged")
+        val SHUTDOWN_WHILE_CHARGING_AT_MILLIS = longPreferencesKey("shutdown_while_charging_at_millis")
+        val PENDING_CHARGER_TAMPER_PHOTO_CAPTURE = booleanPreferencesKey("pending_charger_tamper_photo_capture")
         val TRUSTED_PACKAGES = stringSetPreferencesKey("trusted_packages")
         val LAST_NETWORK_SWEEP_MILLIS = longPreferencesKey("last_network_sweep_millis")
         val IGNORE_OWNER_UNLOCKS_ENABLED = booleanPreferencesKey("ignore_owner_unlocks_enabled")
@@ -73,6 +77,10 @@ class SecurityPreferencesDataSource @Inject constructor(
             antiTamperOnCoverOrFlipEnabled = prefs[Keys.ANTI_TAMPER_COVER_OR_FLIP] ?: true,
             strictOwnerFaceRequiredEnabled = prefs[Keys.STRICT_OWNER_FACE_REQUIRED] ?: false,
             chargerUnplugAlertEnabled = prefs[Keys.CHARGER_UNPLUG_ALERT_ENABLED] ?: false,
+            ignoreStationaryPowerOffEnabled = prefs[Keys.IGNORE_STATIONARY_POWER_OFF_ENABLED] ?: true,
+            chargerArmedWhilePlugged = prefs[Keys.CHARGER_ARMED_WHILE_PLUGGED] ?: false,
+            shutdownWhileChargingAtMillis = prefs[Keys.SHUTDOWN_WHILE_CHARGING_AT_MILLIS] ?: 0L,
+            pendingChargerTamperPhotoCapture = prefs[Keys.PENDING_CHARGER_TAMPER_PHOTO_CAPTURE] ?: false,
             trustedPackages = prefs[Keys.TRUSTED_PACKAGES] ?: emptySet(),
             lastNetworkSweepMillis = prefs[Keys.LAST_NETWORK_SWEEP_MILLIS],
             ignoreOwnerUnlocksEnabled = prefs[Keys.IGNORE_OWNER_UNLOCKS_ENABLED] ?: true,
@@ -144,7 +152,30 @@ class SecurityPreferencesDataSource @Inject constructor(
     }
 
     suspend fun setChargerUnplugAlertEnabled(enabled: Boolean) {
-        dataStore.edit { it[Keys.CHARGER_UNPLUG_ALERT_ENABLED] = enabled }
+        dataStore.edit {
+            it[Keys.CHARGER_UNPLUG_ALERT_ENABLED] = enabled
+            if (!enabled) {
+                it[Keys.CHARGER_ARMED_WHILE_PLUGGED] = false
+                it[Keys.SHUTDOWN_WHILE_CHARGING_AT_MILLIS] = 0L
+                it[Keys.PENDING_CHARGER_TAMPER_PHOTO_CAPTURE] = false
+            }
+        }
+    }
+
+    suspend fun setIgnoreStationaryPowerOffEnabled(enabled: Boolean) {
+        dataStore.edit { it[Keys.IGNORE_STATIONARY_POWER_OFF_ENABLED] = enabled }
+    }
+
+    suspend fun setChargerPowerSnapshot(
+        armedWhilePlugged: Boolean,
+        shutdownWhileChargingAtMillis: Long,
+        pendingTamperPhotoCapture: Boolean,
+    ) {
+        dataStore.edit {
+            it[Keys.CHARGER_ARMED_WHILE_PLUGGED] = armedWhilePlugged
+            it[Keys.SHUTDOWN_WHILE_CHARGING_AT_MILLIS] = shutdownWhileChargingAtMillis
+            it[Keys.PENDING_CHARGER_TAMPER_PHOTO_CAPTURE] = pendingTamperPhotoCapture
+        }
     }
 
     suspend fun setPackageTrusted(packageName: String, trusted: Boolean) {
@@ -178,8 +209,15 @@ class SecurityPreferencesDataSource @Inject constructor(
             } else {
                 current
             }
-            val updated = (deduplicated + template)
-                .takeLast(MAX_OWNER_FACE_TEMPLATES)
+            val combined = (deduplicated + template).toMutableList()
+            while (combined.size > MAX_OWNER_FACE_TEMPLATES) {
+                val dropIdx = combined.indexOfFirst {
+                    val k = it.qualityMetadata?.angleStepKey
+                    k != "front" && k != stepKey
+                }.takeIf { it >= 0 } ?: 0
+                combined.removeAt(dropIdx)
+            }
+            val updated = combined
                 .mapIndexed { idx, item ->
                     val existingMeta = item.qualityMetadata ?: FaceQualityMetadata()
                     item.copy(qualityMetadata = existingMeta.copy(templateIndex = idx))

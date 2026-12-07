@@ -733,6 +733,16 @@ fun SettingsScreen(
                 HorizontalDivider(color = securityColors.cardBorder)
 
                 SettingsSwitchRow(
+                    title = "Ignore Stationary Adapter Power-Off",
+                    subtitle = "Suppress charger alarm when wall switch is turned off or power cuts while phone sits untouched (no pickup/movement and no stranger in camera)",
+                    checked = prefs.ignoreStationaryPowerOffEnabled,
+                    onCheckedChange = viewModel::setIgnoreStationaryPowerOffEnabled,
+                    testTag = "switch_ignore_stationary_power_off",
+                )
+
+                HorizontalDivider(color = securityColors.cardBorder)
+
+                SettingsSwitchRow(
                     title = "Anti-Tamper Alarm (Camera Cover / Flip)",
                     subtitle = "Trigger siren & alert if someone unlocks the phone and covers the front camera or turns the phone upside-down/face-down",
                     checked = prefs.antiTamperOnCoverOrFlipEnabled,

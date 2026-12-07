@@ -39,6 +39,14 @@ interface PreferencesRepository {
 
     suspend fun setChargerUnplugAlertEnabled(enabled: Boolean)
 
+    suspend fun setIgnoreStationaryPowerOffEnabled(enabled: Boolean) {}
+
+    suspend fun setChargerPowerSnapshot(
+        armedWhilePlugged: Boolean,
+        shutdownWhileChargingAtMillis: Long,
+        pendingTamperPhotoCapture: Boolean,
+    ) {}
+
     suspend fun setPackageTrusted(packageName: String, trusted: Boolean)
 
     suspend fun setLastNetworkSweepMillis(timestampMillis: Long)

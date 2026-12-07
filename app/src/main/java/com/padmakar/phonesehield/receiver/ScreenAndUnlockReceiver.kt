@@ -25,11 +25,17 @@ class EventDeduplicator(
 
 class ScreenAndUnlockReceiver(
     private val deduplicator: EventDeduplicator = EventDeduplicator(),
+    private val onSystemAction: (String, Long) -> Unit = { _, _ -> },
     private val onEventCaptured: (EventType, Long) -> Unit,
 ) : BroadcastReceiver() {
 
     override fun onReceive(context: Context?, intent: Intent?) {
         val action = intent?.action ?: return
+        val now = System.currentTimeMillis()
+        if (action == Intent.ACTION_POWER_CONNECTED || action == Intent.ACTION_SHUTDOWN) {
+            onSystemAction(action, now)
+            return
+        }
         val eventType = when (action) {
             Intent.ACTION_SCREEN_ON -> EventType.SCREEN_ON
             Intent.ACTION_SCREEN_OFF -> EventType.SCREEN_OFF
@@ -37,7 +43,6 @@ class ScreenAndUnlockReceiver(
             Intent.ACTION_POWER_DISCONNECTED -> EventType.CHARGER_DISCONNECTED
             else -> return
         }
-        val now = System.currentTimeMillis()
         if (deduplicator.shouldRecord(eventType, now)) {
             onEventCaptured(eventType, now)
         }

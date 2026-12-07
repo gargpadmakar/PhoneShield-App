@@ -530,6 +530,7 @@ class IntruderGalleryViewModel @Inject constructor(
                 label = "Vault Confirmed Owner",
                 stepKey = "vault_confirmed",
                 stepTitle = "Vault Confirmed",
+                allowRelaxedQuality = true,
             )
             when (result) {
                 is OwnerFaceExtractionResult.Success -> {
