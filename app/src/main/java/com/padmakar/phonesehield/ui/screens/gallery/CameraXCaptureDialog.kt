@@ -11,6 +11,7 @@ import androidx.camera.core.ExperimentalGetImage
 import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageCapture
 import androidx.camera.core.ImageCaptureException
+import androidx.camera.core.ImageProxy
 import androidx.camera.core.Preview
 import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
@@ -99,7 +100,7 @@ import com.padmakar.phonesehield.ui.theme.LocalSecurityColors
 import java.io.File
 import java.util.concurrent.Executors
 
-@OptIn(ExperimentalLayoutApi::class, ExperimentalGetImage::class)
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun CameraXCaptureDialog(
     hasFrontCamera: Boolean,
@@ -242,8 +243,12 @@ fun CameraXCaptureDialog(
                             .build()
                         analysis.setAnalyzer(analysisExecutor) { imageProxy ->
                             val now = SystemClock.elapsedRealtime()
-                            val mediaImage = imageProxy.image
-                            if (mediaImage == null || now - lastAnalyzedMs < 180L) {
+                            if (now - lastAnalyzedMs < 180L) {
+                                imageProxy.close()
+                                return@setAnalyzer
+                            }
+                            val inputImage = toMlKitInputImage(imageProxy)
+                            if (inputImage == null) {
                                 imageProxy.close()
                                 return@setAnalyzer
                             }
@@ -254,7 +259,6 @@ fun CameraXCaptureDialog(
                             } else {
                                 imageProxy.width
                             }
-                            val inputImage = InputImage.fromMediaImage(mediaImage, rotation)
                             faceDetector.process(inputImage)
                                 .addOnSuccessListener(executor) { faces ->
                                     val activeStep = latestActiveStep
@@ -776,6 +780,12 @@ fun CameraXCaptureDialog(
             }
         }
     }
+}
+
+@androidx.annotation.OptIn(ExperimentalGetImage::class)
+private fun toMlKitInputImage(imageProxy: ImageProxy): InputImage? {
+    val mediaImage = imageProxy.image ?: return null
+    return InputImage.fromMediaImage(mediaImage, imageProxy.imageInfo.rotationDegrees)
 }
 
 private fun summarizeGateHint(reason: String, facesCount: Int): String = when {
