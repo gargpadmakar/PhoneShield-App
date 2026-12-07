@@ -155,6 +155,42 @@ object FaceEnrollmentQualityGate {
             rightEyeOpenProb = if (rightOpen >= 0f) rightOpen else 1f,
         )
     }
+
+    /**
+     * Checks whether the current head pose matches the target enrollment step's angle so each
+     * step captures a genuinely distinct face angle (iPhone Face ID-style guided ring).
+     * Returns `null` when aligned, or a short live directional hint otherwise.
+     */
+    fun evaluateStepPose(
+        stepKey: String,
+        yawDegrees: Float,
+        pitchDegrees: Float,
+    ): String? = when (stepKey) {
+        OwnerEnrollmentStep.STRAIGHT_FRONT.key -> when {
+            abs(yawDegrees) > 8f -> "Look straight at the camera"
+            abs(pitchDegrees) > 10f -> "Hold phone at eye level"
+            else -> null
+        }
+        OwnerEnrollmentStep.SLIGHT_LEFT.key -> when {
+            yawDegrees < 7f -> "Turn head slightly left (~10°)"
+            yawDegrees > MAX_HEAD_YAW_DEGREES -> "Turn back slightly toward center"
+            else -> null
+        }
+        OwnerEnrollmentStep.SLIGHT_RIGHT.key -> when {
+            yawDegrees > -7f -> "Turn head slightly right (~10°)"
+            yawDegrees < -MAX_HEAD_YAW_DEGREES -> "Turn back slightly toward center"
+            else -> null
+        }
+        OwnerEnrollmentStep.DIFFERENT_LIGHTING.key -> when {
+            abs(yawDegrees) > 12f -> "Face forward in alternate light"
+            else -> null
+        }
+        OwnerEnrollmentStep.NATURAL_EXPRESSION.key -> when {
+            abs(yawDegrees) > 12f -> "Face forward with a relaxed expression"
+            else -> null
+        }
+        else -> null
+    }
 }
 
 @Serializable
@@ -170,6 +206,7 @@ data class OwnerFaceTemplate(
     val detectorEngine: String = ENGINE_ML_KIT,
     val enrolledAtMillis: Long,
     val qualityMetadata: FaceQualityMetadata? = null,
+    val previewPhotoPath: String = "",
 ) {
     companion object {
         const val ENGINE_TFLITE_ML_KIT = "TFLITE_ML_KIT"

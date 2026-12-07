@@ -446,20 +446,38 @@ class SettingsViewModel @Inject constructor(
                 stepKey = capturedStep.key,
                 stepTitle = capturedStep.shortTitle,
             )
+            val existingBeforeSave = preferencesRepository.observePreferences().first().ownerFaceTemplates
+            val previewPath = if (result is OwnerFaceExtractionResult.Success &&
+                FaceSignatureMatcher.findNearDuplicateTemplate(result.template, existingBeforeSave) == null
+            ) {
+                withContext(Dispatchers.IO) { imageStorage.saveOwnerPreviewPhoto(filePath) }
+            } else {
+                ""
+            }
             withContext(Dispatchers.IO) {
                 imageStorage.deleteFileAtPath(filePath)
             }
             isProcessingEnrollmentFlow.value = false
             when (result) {
                 is OwnerFaceExtractionResult.Success -> {
-                    val existing = preferencesRepository.observePreferences().first().ownerFaceTemplates
-                    val duplicate = FaceSignatureMatcher.findNearDuplicateTemplate(result.template, existing)
+                    val duplicate = FaceSignatureMatcher.findNearDuplicateTemplate(result.template, existingBeforeSave)
                     if (duplicate != null) {
                         enrollmentFeedbackFlow.value =
                             "Too similar to '${duplicate.label}'. Turn slightly or vary lighting/expression for a distinct template." to true
                         return@launch
                     }
-                    preferencesRepository.addOwnerFaceTemplate(result.template)
+                    val previousStepPreview = existingBeforeSave
+                        .firstOrNull { it.qualityMetadata?.angleStepKey == capturedStep.key }
+                        ?.previewPhotoPath
+                    val templateWithPreview = if (previewPath.isNotBlank()) {
+                        result.template.copy(previewPhotoPath = previewPath)
+                    } else {
+                        result.template
+                    }
+                    preferencesRepository.addOwnerFaceTemplate(templateWithPreview)
+                    if (!previousStepPreview.isNullOrBlank() && previousStepPreview != previewPath) {
+                        withContext(Dispatchers.IO) { imageStorage.deleteFileAtPath(previousStepPreview) }
+                    }
                     val templates = preferencesRepository.observePreferences().first().ownerFaceTemplates
                     val enrolledKeys = templates.mapNotNull { it.qualityMetadata?.angleStepKey }.toSet()
                     val nextStep = OwnerEnrollmentStep.entries.firstOrNull { it.key !in enrolledKeys }
@@ -501,7 +519,13 @@ class SettingsViewModel @Inject constructor(
 
     fun removeOwnerFaceTemplate(templateId: String) {
         viewModelScope.launch {
+            val targetPreview = preferencesRepository.observePreferences().first().ownerFaceTemplates
+                .firstOrNull { it.id == templateId }
+                ?.previewPhotoPath
             preferencesRepository.removeOwnerFaceTemplate(templateId)
+            if (!targetPreview.isNullOrBlank()) {
+                withContext(Dispatchers.IO) { imageStorage.deleteFileAtPath(targetPreview) }
+            }
             val remaining = preferencesRepository.observePreferences().first().ownerFaceTemplates.size
             feedbackFlow.value = "Removed owner face template ($remaining/5 remaining)."
         }

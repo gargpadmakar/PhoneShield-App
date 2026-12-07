@@ -96,7 +96,12 @@ class FaceClusteringRepository @Inject constructor(
             val extractedFaces = ownerFaceVerifier.extractAllFaceEmbeddings(filePath)
             if (extractedFaces.isEmpty()) return@withLock 0
 
-            val ownerTemplates = preferencesRepository.observePreferences().first().ownerFaceTemplates
+            val prefs = preferencesRepository.observePreferences().first()
+            val ownerTemplates = prefs.ownerFaceTemplates
+            val ownerMatchThreshold = prefs.ownerMatchThresholdPercent.coerceIn(
+                FaceSignatureMatcher.MIN_MATCH_THRESHOLD_PERCENT,
+                FaceSignatureMatcher.MAX_MATCH_THRESHOLD_PERCENT,
+            ) / 100f
             val existingPersons = faceClusteringDao.getAllPersons().toMutableList()
             val existingEmbeddings = faceClusteringDao.getAllEmbeddings()
 
@@ -122,8 +127,12 @@ class FaceClusteringRepository @Inject constructor(
             for (face in extractedFaces) {
                 if (face.embedding.isEmpty()) continue
 
-                val matchedOwnerScore = bestOwnerCosineSimilarity(face, ownerTemplates)
-                val ownerMatched = matchedOwnerScore >= cosineThreshold
+                val ownerMatched = isFaceMatchedToOwner(
+                    face = face,
+                    ownerTemplates = ownerTemplates,
+                    ownerMatchThreshold = ownerMatchThreshold,
+                    fallbackCosineThreshold = cosineThreshold,
+                )
 
                 val resolvedPersonId = if (ownerMatched) {
                     val existingOwner = existingPersons.firstOrNull { it.isOwner }
@@ -489,16 +498,41 @@ class FaceClusteringRepository @Inject constructor(
         return matchedFace?.candidateTemplate?.copy(label = label)
     }
 
-    private fun bestOwnerCosineSimilarity(
+    private fun isFaceMatchedToOwner(
         face: ExtractedFaceEmbedding,
         ownerTemplates: List<OwnerFaceTemplate>,
-    ): Float {
-        if (ownerTemplates.isEmpty() || face.embedding.isEmpty()) return -1f
-        var bestCos = -1f
+        ownerMatchThreshold: Float,
+        fallbackCosineThreshold: Float,
+    ): Boolean {
+        if (ownerTemplates.isEmpty() || face.embedding.isEmpty()) return false
         for (template in ownerTemplates) {
+            if (face.isTfliteEmbedding && template.deepEmbedding.size == face.embedding.size) {
+                val directCos = FaceSignatureMatcher.cosineSimilaritySigned(face.embedding, template.deepEmbedding)
+                val mirroredCos = FaceSignatureMatcher.cosineSimilaritySigned(face.mirroredEmbedding, template.deepEmbedding)
+                val calibrated = FaceSignatureMatcher.calibrateTfliteCosineScore(maxOf(directCos, mirroredCos))
+                if (calibrated >= ownerMatchThreshold) return true
+                continue
+            }
+
+            val candTemplate = face.candidateTemplate
+            if (candTemplate != null &&
+                candTemplate.lumaVector.size == FaceSignatureMatcher.VECTOR_LENGTH &&
+                template.lumaVector.size == FaceSignatureMatcher.VECTOR_LENGTH
+            ) {
+                val directScore = FaceSignatureMatcher.scoreTemplateEnsemble(
+                    probeLuma = candTemplate.lumaVector,
+                    probeEdge = candTemplate.edgeVector,
+                    probeHog = candTemplate.hogVector,
+                    probeGeometry = candTemplate.geometryVector,
+                    template = template,
+                    probeDeep = candTemplate.deepEmbedding,
+                    probeIdentity = candTemplate.identityVector,
+                )
+                if (directScore >= ownerMatchThreshold) return true
+                continue
+            }
+
             val templateVec = when {
-                face.isTfliteEmbedding && template.deepEmbedding.size == face.embedding.size ->
-                    template.deepEmbedding
                 !face.isTfliteEmbedding && template.identityVector.size == FaceSignatureMatcher.IDENTITY_VECTOR_LENGTH ->
                     FaceSignatureMatcher.foldIdentityTo128D(
                         identity512 = template.identityVector,
@@ -512,12 +546,9 @@ class FaceClusteringRepository @Inject constructor(
             if (templateVec.size != face.embedding.size) continue
             val directCos = FaceSignatureMatcher.cosineSimilaritySigned(face.embedding, templateVec)
             val mirroredCos = FaceSignatureMatcher.cosineSimilaritySigned(face.mirroredEmbedding, templateVec)
-            val maxCos = maxOf(directCos, mirroredCos)
-            if (maxCos > bestCos) {
-                bestCos = maxCos
-            }
+            if (maxOf(directCos, mirroredCos) >= fallbackCosineThreshold) return true
         }
-        return bestCos
+        return false
     }
 
     private fun findBestMatchingPerson(

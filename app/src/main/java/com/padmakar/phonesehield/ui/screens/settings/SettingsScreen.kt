@@ -5,7 +5,10 @@ import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
@@ -14,7 +17,9 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -58,6 +63,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.layout.ContentScale
+import coil.compose.AsyncImage
+import com.padmakar.phonesehield.core.camera.OwnerFaceTemplate
+import java.io.File
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
@@ -147,6 +157,74 @@ fun SettingsScreen(
     val deviceAdminLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult(),
     ) { viewModel.refreshPermissions() }
+
+    var viewingOwnerTemplate by remember { mutableStateOf<OwnerFaceTemplate?>(null) }
+
+    viewingOwnerTemplate?.let { selectedTemplate ->
+        val photoFile = selectedTemplate.previewPhotoPath.takeIf { it.isNotBlank() }?.let(::File)?.takeIf { it.exists() }
+        AlertDialog(
+            onDismissRequest = { viewingOwnerTemplate = null },
+            title = { Text(selectedTemplate.label) },
+            text = {
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(10.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    if (photoFile != null) {
+                        AsyncImage(
+                            model = photoFile,
+                            contentDescription = "${selectedTemplate.label} photo",
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 180.dp, max = 320.dp)
+                                .clip(MaterialTheme.shapes.medium),
+                        )
+                    } else {
+                        Box(
+                            contentAlignment = Alignment.Center,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 140.dp)
+                                .clip(MaterialTheme.shapes.medium)
+                                .background(MaterialTheme.colorScheme.surfaceVariant),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Face,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(56.dp),
+                            )
+                        }
+                    }
+                    val meta = selectedTemplate.qualityMetadata
+                    if (meta != null && meta.faceWidthRatio > 0f) {
+                        Text(
+                            text = "Face width: ${(meta.faceWidthRatio * 100f).roundToInt()}% • Yaw: ${meta.yawDegrees.roundToInt()}° • Roll: ${meta.rollDegrees.roundToInt()}°",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { viewingOwnerTemplate = null }) {
+                    Text("Close")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        viewModel.removeOwnerFaceTemplate(selectedTemplate.id)
+                        viewingOwnerTemplate = null
+                    },
+                ) {
+                    Text("Remove", color = securityColors.alertRed)
+                }
+            },
+        )
+    }
 
     if (uiState.showOwnerEnrollCamera) {
         val completedStepKeys = remember(prefs.ownerFaceTemplates) {
@@ -383,17 +461,46 @@ fun SettingsScreen(
                                     } else {
                                         ""
                                     }
+                                    val photoFile = template.previewPhotoPath.takeIf { it.isNotBlank() }?.let(::File)?.takeIf { it.exists() }
                                     Surface(
                                         shape = MaterialTheme.shapes.small,
                                         color = MaterialTheme.colorScheme.surface,
                                         border = BorderStroke(1.dp, securityColors.cardBorder),
-                                        modifier = Modifier.testTag("owner_template_chip_${template.id}"),
+                                        modifier = Modifier
+                                            .clip(MaterialTheme.shapes.small)
+                                            .clickable { viewingOwnerTemplate = template }
+                                            .testTag("owner_template_chip_${template.id}"),
                                     ) {
                                         Row(
                                             verticalAlignment = Alignment.CenterVertically,
-                                            horizontalArrangement = Arrangement.spacedBy(4.dp),
-                                            modifier = Modifier.padding(start = 10.dp, end = 2.dp, top = 2.dp, bottom = 2.dp),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            modifier = Modifier.padding(start = 6.dp, end = 2.dp, top = 4.dp, bottom = 4.dp),
                                         ) {
+                                            if (photoFile != null) {
+                                                AsyncImage(
+                                                    model = photoFile,
+                                                    contentDescription = "${template.label} thumbnail",
+                                                    contentScale = ContentScale.Crop,
+                                                    modifier = Modifier
+                                                        .size(40.dp)
+                                                        .clip(MaterialTheme.shapes.extraSmall),
+                                                )
+                                            } else {
+                                                Box(
+                                                    contentAlignment = Alignment.Center,
+                                                    modifier = Modifier
+                                                        .size(40.dp)
+                                                        .clip(MaterialTheme.shapes.extraSmall)
+                                                        .background(MaterialTheme.colorScheme.surfaceVariant),
+                                                ) {
+                                                    Icon(
+                                                        imageVector = Icons.Filled.Face,
+                                                        contentDescription = null,
+                                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                        modifier = Modifier.size(22.dp),
+                                                    )
+                                                }
+                                            }
                                             Text(
                                                 text = "${template.label}$detailSuffix",
                                                 style = MaterialTheme.typography.labelSmall,

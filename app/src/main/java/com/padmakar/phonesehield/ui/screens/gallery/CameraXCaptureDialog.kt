@@ -1,7 +1,14 @@
 package com.padmakar.phonesehield.ui.screens.gallery
 
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Matrix
+import android.media.ExifInterface
+import android.os.SystemClock
 import android.view.ViewGroup
 import androidx.camera.core.CameraSelector
+import androidx.camera.core.ExperimentalGetImage
+import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageCapture
 import androidx.camera.core.ImageCaptureException
 import androidx.camera.core.Preview
@@ -9,7 +16,9 @@ import androidx.camera.lifecycle.ProcessCameraProvider
 import androidx.camera.view.PreviewView
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -48,9 +57,13 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -58,24 +71,35 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.google.mlkit.vision.common.InputImage
+import com.google.mlkit.vision.face.FaceDetection
+import com.google.mlkit.vision.face.FaceDetectorOptions
+import com.padmakar.phonesehield.core.camera.FaceEnrollmentQualityGate
+import com.padmakar.phonesehield.core.camera.FaceEnrollmentQualityResult
 import com.padmakar.phonesehield.core.camera.OwnerEnrollmentStep
 import com.padmakar.phonesehield.ui.components.BadgeTone
 import com.padmakar.phonesehield.ui.components.EdgeToEdgeFullScreenDialog
 import com.padmakar.phonesehield.ui.components.StatusBadge
 import com.padmakar.phonesehield.ui.theme.LocalSecurityColors
 import java.io.File
+import java.util.concurrent.Executors
 
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalGetImage::class)
 @Composable
 fun CameraXCaptureDialog(
     hasFrontCamera: Boolean,
@@ -100,8 +124,74 @@ fun CameraXCaptureDialog(
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val securityColors = LocalSecurityColors.current
+    val isGuidedEnrollment = enrollmentSteps.isNotEmpty()
+
     var isCapturing by remember { mutableStateOf(false) }
     var imageCapture by remember { mutableStateOf<ImageCapture?>(null) }
+    var isFaceAligned by remember { mutableStateOf(false) }
+    var liveGuideStatus by remember { mutableStateOf<String?>(null) }
+    var stableAlignedFrames by remember { mutableIntStateOf(0) }
+    var lastAutoCaptureAtMs by remember { mutableLongStateOf(0L) }
+    var capturedThumbnails by remember { mutableStateOf<Map<String, ImageBitmap>>(emptyMap()) }
+    var pendingThumbnail by remember { mutableStateOf<Pair<String, ImageBitmap>?>(null) }
+
+    val latestActiveStep by rememberUpdatedState(activeEnrollmentStep)
+    val latestCompletedKeys by rememberUpdatedState(completedStepKeys)
+    val latestIsProcessing by rememberUpdatedState(isProcessing)
+    val latestIsCapturing by rememberUpdatedState(isCapturing)
+    val latestOnCaptured by rememberUpdatedState(onCaptured)
+    val latestOnError by rememberUpdatedState(onError)
+    val latestCreateOutputFile by rememberUpdatedState(createOutputFile)
+
+    LaunchedEffect(completedStepKeys, isProcessing, feedbackIsError) {
+        val pending = pendingThumbnail ?: return@LaunchedEffect
+        if (!isProcessing) {
+            if (!feedbackIsError && (pending.first in completedStepKeys || !isGuidedEnrollment)) {
+                capturedThumbnails = capturedThumbnails + pending
+            }
+            pendingThumbnail = null
+        }
+    }
+
+    LaunchedEffect(activeEnrollmentStep) {
+        stableAlignedFrames = 0
+        isFaceAligned = false
+        liveGuideStatus = null
+    }
+
+    val triggerCapture = remember(context) {
+        {
+            val capture = imageCapture
+            if (capture != null && !latestIsCapturing && !latestIsProcessing) {
+                isCapturing = true
+                val stepKeyForCapture = latestActiveStep?.key.orEmpty()
+                val outputFile = latestCreateOutputFile()
+                val options = ImageCapture.OutputFileOptions.Builder(outputFile).build()
+                capture.takePicture(
+                    options,
+                    ContextCompat.getMainExecutor(context),
+                    object : ImageCapture.OnImageSavedCallback {
+                        override fun onImageSaved(outputFileResults: ImageCapture.OutputFileResults) {
+                            decodeCapturedThumbnail(outputFile.absolutePath)?.let { thumb ->
+                                if (stepKeyForCapture.isNotBlank()) {
+                                    pendingThumbnail = stepKeyForCapture to thumb
+                                }
+                            }
+                            isCapturing = false
+                            latestOnCaptured(outputFile.absolutePath)
+                        }
+
+                        override fun onError(exception: ImageCaptureException) {
+                            isCapturing = false
+                            outputFile.delete()
+                            latestOnError(exception.localizedMessage ?: "CameraX capture failed.")
+                        }
+                    },
+                )
+            }
+        }
+    }
+
     val previewView = remember {
         PreviewView(context).apply {
             layoutParams = ViewGroup.LayoutParams(
@@ -113,16 +203,29 @@ fun CameraXCaptureDialog(
     }
 
     if (hasFrontCamera) {
-        DisposableEffect(hasFrontCamera, lifecycleOwner) {
+        DisposableEffect(hasFrontCamera, lifecycleOwner, isGuidedEnrollment) {
             val cameraProviderFuture = ProcessCameraProvider.getInstance(context)
             val executor = ContextCompat.getMainExecutor(context)
+            val analysisExecutor = if (isGuidedEnrollment) Executors.newSingleThreadExecutor() else null
+            val faceDetector = if (isGuidedEnrollment) {
+                val opts = FaceDetectorOptions.Builder()
+                    .setPerformanceMode(FaceDetectorOptions.PERFORMANCE_MODE_FAST)
+                    .setClassificationMode(FaceDetectorOptions.CLASSIFICATION_MODE_ALL)
+                    .setMinFaceSize(0.20f)
+                    .build()
+                FaceDetection.getClient(opts)
+            } else {
+                null
+            }
             var provider: ProcessCameraProvider? = null
+            var imageAnalysis: ImageAnalysis? = null
+            var lastAnalyzedMs = 0L
 
             val listener = Runnable {
                 runCatching {
                     provider = cameraProviderFuture.get()
                     if (provider?.hasCamera(CameraSelector.DEFAULT_FRONT_CAMERA) != true) {
-                        onError("Front-facing camera is unavailable (rear camera fallback disabled).")
+                        latestOnError("Front-facing camera is unavailable (rear camera fallback disabled).")
                         return@Runnable
                     }
                     val preview = Preview.Builder().build().also {
@@ -131,22 +234,132 @@ fun CameraXCaptureDialog(
                     val capture = ImageCapture.Builder()
                         .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
                         .build()
+
                     provider?.unbindAll()
-                    provider?.bindToLifecycle(
-                        lifecycleOwner,
-                        CameraSelector.DEFAULT_FRONT_CAMERA,
-                        preview,
-                        capture,
-                    )
+                    if (isGuidedEnrollment && analysisExecutor != null && faceDetector != null) {
+                        val analysis = ImageAnalysis.Builder()
+                            .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                            .build()
+                        analysis.setAnalyzer(analysisExecutor) { imageProxy ->
+                            val now = SystemClock.elapsedRealtime()
+                            val mediaImage = imageProxy.image
+                            if (mediaImage == null || now - lastAnalyzedMs < 180L) {
+                                imageProxy.close()
+                                return@setAnalyzer
+                            }
+                            lastAnalyzedMs = now
+                            val rotation = imageProxy.imageInfo.rotationDegrees
+                            val uprightWidth = if (rotation == 90 || rotation == 270) {
+                                imageProxy.height
+                            } else {
+                                imageProxy.width
+                            }
+                            val inputImage = InputImage.fromMediaImage(mediaImage, rotation)
+                            faceDetector.process(inputImage)
+                                .addOnSuccessListener(executor) { faces ->
+                                    val activeStep = latestActiveStep
+                                    val stepPending = activeStep != null && activeStep.key !in latestCompletedKeys
+                                    if (!stepPending || latestIsCapturing || latestIsProcessing) {
+                                        isFaceAligned = false
+                                        stableAlignedFrames = 0
+                                        liveGuideStatus = if (!stepPending && activeStep != null) {
+                                            "Captured • Tap shutter to re-take"
+                                        } else {
+                                            null
+                                        }
+                                        return@addOnSuccessListener
+                                    }
+
+                                    val gate = if (faces.size == 1) {
+                                        val face = faces.first()
+                                        FaceEnrollmentQualityGate.evaluate(
+                                            facesDetected = faces.size,
+                                            faceBoxWidthPx = face.boundingBox.width(),
+                                            frameWidthPx = uprightWidth,
+                                            yawDegrees = face.headEulerAngleY,
+                                            rollDegrees = face.headEulerAngleZ,
+                                            leftEyeOpenProb = face.leftEyeOpenProbability,
+                                            rightEyeOpenProb = face.rightEyeOpenProbability,
+                                            allowRelaxedQuality = false,
+                                        )
+                                    } else {
+                                        FaceEnrollmentQualityGate.evaluate(
+                                            facesDetected = faces.size,
+                                            faceBoxWidthPx = 0,
+                                            frameWidthPx = uprightWidth,
+                                            yawDegrees = 0f,
+                                            rollDegrees = 0f,
+                                            leftEyeOpenProb = null,
+                                            rightEyeOpenProb = null,
+                                            allowRelaxedQuality = false,
+                                        )
+                                    }
+
+                                    when (gate) {
+                                        is FaceEnrollmentQualityResult.Accepted -> {
+                                            val face = faces.first()
+                                            val poseHint = FaceEnrollmentQualityGate.evaluateStepPose(
+                                                stepKey = activeStep.key,
+                                                yawDegrees = face.headEulerAngleY,
+                                                pitchDegrees = face.headEulerAngleX,
+                                            )
+                                            if (poseHint != null) {
+                                                isFaceAligned = false
+                                                stableAlignedFrames = 0
+                                                liveGuideStatus = poseHint
+                                            } else {
+                                                isFaceAligned = true
+                                                val count = stableAlignedFrames + 1
+                                                stableAlignedFrames = count
+                                                liveGuideStatus = "Aligned! Capturing…"
+                                                if (count >= 2 &&
+                                                    SystemClock.elapsedRealtime() - lastAutoCaptureAtMs > 1600L
+                                                ) {
+                                                    lastAutoCaptureAtMs = SystemClock.elapsedRealtime()
+                                                    stableAlignedFrames = 0
+                                                    triggerCapture()
+                                                }
+                                            }
+                                        }
+                                        is FaceEnrollmentQualityResult.Rejected -> {
+                                            isFaceAligned = false
+                                            stableAlignedFrames = 0
+                                            liveGuideStatus = summarizeGateHint(gate.reason, faces.size)
+                                        }
+                                    }
+                                }
+                                .addOnCompleteListener {
+                                    imageProxy.close()
+                                }
+                        }
+                        imageAnalysis = analysis
+                        provider?.bindToLifecycle(
+                            lifecycleOwner,
+                            CameraSelector.DEFAULT_FRONT_CAMERA,
+                            preview,
+                            capture,
+                            analysis,
+                        )
+                    } else {
+                        provider?.bindToLifecycle(
+                            lifecycleOwner,
+                            CameraSelector.DEFAULT_FRONT_CAMERA,
+                            preview,
+                            capture,
+                        )
+                    }
                     imageCapture = capture
                 }.onFailure { err ->
-                    onError(err.localizedMessage ?: "Unable to initialize front CameraX preview.")
+                    latestOnError(err.localizedMessage ?: "Unable to initialize front CameraX preview.")
                 }
             }
             cameraProviderFuture.addListener(listener, executor)
 
             onDispose {
+                runCatching { imageAnalysis?.clearAnalyzer() }
                 runCatching { provider?.unbindAll() }
+                runCatching { faceDetector?.close() }
+                runCatching { analysisExecutor?.shutdown() }
             }
         }
     }
@@ -207,33 +420,61 @@ fun CameraXCaptureDialog(
                             )
 
                             if (showFaceGuideOverlay) {
+                                val greenColor = securityColors.statusGreen
+                                val primaryColor = MaterialTheme.colorScheme.primary
                                 val guideColor = when {
+                                    isFaceAligned -> greenColor
                                     feedbackIsError -> securityColors.alertRed
-                                    activeEnrollmentStep?.key in completedStepKeys -> securityColors.statusGreen
-                                    else -> MaterialTheme.colorScheme.primary
+                                    activeEnrollmentStep?.key in completedStepKeys -> greenColor
+                                    else -> primaryColor
                                 }
                                 Canvas(modifier = Modifier.fillMaxSize()) {
-                                    val ovalW = size.width * 0.58f
-                                    val ovalH = (size.height * 0.64f).coerceAtLeast(ovalW * 1.18f)
-                                    val clampedH = ovalH.coerceAtMost(size.height * 0.82f)
+                                    if (enrollmentSteps.isNotEmpty()) {
+                                        val ringDiameter = minOf(size.width * 0.72f, size.height * 0.76f)
+                                        val ringLeft = (size.width - ringDiameter) / 2f
+                                        val ringTop = (size.height - ringDiameter) / 2f
+                                        val ringSize = Size(ringDiameter, ringDiameter)
+                                        val segmentCount = enrollmentSteps.size
+                                        val gapSweep = 10f
+                                        val arcSweep = (360f / segmentCount) - gapSweep
+
+                                        enrollmentSteps.forEachIndexed { idx, step ->
+                                            val startAngle = -90f + idx * (360f / segmentCount) + gapSweep / 2f
+                                            val isDone = step.key in completedStepKeys
+                                            val isCurrent = step == activeEnrollmentStep
+                                            val segColor = when {
+                                                isDone -> greenColor
+                                                isCurrent && isFaceAligned -> greenColor
+                                                isCurrent -> primaryColor
+                                                else -> Color.White.copy(alpha = 0.28f)
+                                            }
+                                            val segStroke = if (isDone || isCurrent) 5.5.dp.toPx() else 3.dp.toPx()
+                                            drawArc(
+                                                color = segColor,
+                                                startAngle = startAngle,
+                                                sweepAngle = arcSweep,
+                                                useCenter = false,
+                                                topLeft = Offset(ringLeft, ringTop),
+                                                size = ringSize,
+                                                style = Stroke(width = segStroke, cap = StrokeCap.Round),
+                                            )
+                                        }
+                                    }
+
+                                    val ovalW = size.width * 0.56f
+                                    val ovalH = (size.height * 0.62f).coerceAtLeast(ovalW * 1.15f)
+                                    val clampedH = ovalH.coerceAtMost(size.height * 0.78f)
                                     val left = (size.width - ovalW) / 2f
                                     val top = (size.height - clampedH) / 2f
 
-                                    // Outer guide halo
+                                    // Crisp inner alignment oval
                                     drawOval(
-                                        color = guideColor.copy(alpha = 0.22f),
-                                        topLeft = Offset(left - 6.dp.toPx(), top - 6.dp.toPx()),
-                                        size = Size(ovalW + 12.dp.toPx(), clampedH + 12.dp.toPx()),
-                                        style = Stroke(width = 2.dp.toPx()),
-                                    )
-                                    // Crisp alignment oval
-                                    drawOval(
-                                        color = guideColor,
+                                        color = guideColor.copy(alpha = 0.85f),
                                         topLeft = Offset(left, top),
                                         size = Size(ovalW, clampedH),
                                         style = Stroke(
-                                            width = 3.dp.toPx(),
-                                            pathEffect = PathEffect.dashPathEffect(floatArrayOf(18f, 10f), 0f),
+                                            width = 2.5.dp.toPx(),
+                                            pathEffect = PathEffect.dashPathEffect(floatArrayOf(16f, 10f), 0f),
                                         ),
                                     )
                                     // Eye-line ticks inside upper 38% of oval
@@ -253,20 +494,88 @@ fun CameraXCaptureDialog(
                                 }
 
                                 if (enrollmentSteps.isNotEmpty()) {
+                                    val pillBg = if (isFaceAligned) {
+                                        securityColors.statusGreen.copy(alpha = 0.86f)
+                                    } else {
+                                        Color.Black.copy(alpha = 0.66f)
+                                    }
+                                    val pillText = liveGuideStatus?.let { status ->
+                                        "Enrolled ${completedStepKeys.size}/5 • $status"
+                                    } ?: "Enrolled ${completedStepKeys.size}/5 • Auto-capture ready"
                                     Surface(
-                                        color = Color.Black.copy(alpha = 0.62f),
+                                        color = pillBg,
                                         shape = RoundedCornerShape(999.dp),
-                                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.25f)),
+                                        border = BorderStroke(1.dp, Color.White.copy(alpha = 0.28f)),
                                         modifier = Modifier
                                             .align(Alignment.TopCenter)
-                                            .padding(top = 12.dp),
+                                            .padding(top = 12.dp, start = 12.dp, end = 12.dp),
                                     ) {
                                         Text(
-                                            text = "Enrolled ${completedStepKeys.size}/5 • Min 3 recommended • Face ≥ 25% width",
+                                            text = pillText,
                                             style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = if (isFaceAligned) FontWeight.SemiBold else FontWeight.Normal,
                                             color = Color.White,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
                                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
                                         )
+                                    }
+
+                                    val visibleThumbSteps = enrollmentSteps.filter {
+                                        it.key in completedStepKeys && capturedThumbnails.containsKey(it.key)
+                                    }
+                                    if (visibleThumbSteps.isNotEmpty()) {
+                                        Surface(
+                                            color = Color.Black.copy(alpha = 0.68f),
+                                            shape = RoundedCornerShape(14.dp),
+                                            border = BorderStroke(1.dp, Color.White.copy(alpha = 0.20f)),
+                                            modifier = Modifier
+                                                .align(Alignment.BottomCenter)
+                                                .padding(bottom = 10.dp, start = 12.dp, end = 12.dp)
+                                                .testTag("captured_enrollment_photos_strip"),
+                                        ) {
+                                            Row(
+                                                modifier = Modifier
+                                                    .horizontalScroll(rememberScrollState())
+                                                    .padding(horizontal = 10.dp, vertical = 8.dp),
+                                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                            ) {
+                                                visibleThumbSteps.forEach { step ->
+                                                    val bmp = capturedThumbnails[step.key]
+                                                    if (bmp != null) {
+                                                        Column(
+                                                            horizontalAlignment = Alignment.CenterHorizontally,
+                                                            verticalArrangement = Arrangement.spacedBy(3.dp),
+                                                        ) {
+                                                            Box(
+                                                                modifier = Modifier
+                                                                    .size(48.dp)
+                                                                    .clip(RoundedCornerShape(10.dp))
+                                                                    .border(
+                                                                        width = 1.5.dp,
+                                                                        color = securityColors.statusGreen,
+                                                                        shape = RoundedCornerShape(10.dp),
+                                                                    ),
+                                                            ) {
+                                                                Image(
+                                                                    bitmap = bmp,
+                                                                    contentDescription = "${step.shortTitle} photo",
+                                                                    contentScale = ContentScale.Crop,
+                                                                    modifier = Modifier.fillMaxSize(),
+                                                                )
+                                                            }
+                                                            Text(
+                                                                text = step.shortTitle,
+                                                                style = MaterialTheme.typography.labelSmall,
+                                                                color = Color.White,
+                                                                maxLines = 1,
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
                                     }
                                 }
                             }
@@ -429,28 +738,7 @@ fun CameraXCaptureDialog(
                         ) {
                             Button(
                                 enabled = hasFrontCamera && !isCapturing && !isProcessing && imageCapture != null,
-                                onClick = {
-                                    val capture = imageCapture ?: return@Button
-                                    isCapturing = true
-                                    val outputFile = createOutputFile()
-                                    val options = ImageCapture.OutputFileOptions.Builder(outputFile).build()
-                                    capture.takePicture(
-                                        options,
-                                        ContextCompat.getMainExecutor(context),
-                                        object : ImageCapture.OnImageSavedCallback {
-                                            override fun onImageSaved(outputFileResults: ImageCapture.OutputFileResults) {
-                                                isCapturing = false
-                                                onCaptured(outputFile.absolutePath)
-                                            }
-
-                                            override fun onError(exception: ImageCaptureException) {
-                                                isCapturing = false
-                                                outputFile.delete()
-                                                onError(exception.localizedMessage ?: "CameraX capture failed.")
-                                            }
-                                        },
-                                    )
-                                },
+                                onClick = { triggerCapture() },
                                 modifier = Modifier
                                     .weight(1f)
                                     .clip(CircleShape)
@@ -489,3 +777,65 @@ fun CameraXCaptureDialog(
         }
     }
 }
+
+private fun summarizeGateHint(reason: String, facesCount: Int): String = when {
+    facesCount <= 0 -> "Position face inside oval"
+    facesCount > 1 -> "Only 1 face in frame"
+    reason.contains("closer", ignoreCase = true) -> "Move closer to camera"
+    reason.contains("yaw", ignoreCase = true) || reason.contains("tilt", ignoreCase = true) ->
+        "Keep face straighter"
+    reason.contains("eyes", ignoreCase = true) -> "Keep both eyes open"
+    else -> "Center face in oval"
+}
+
+private fun decodeCapturedThumbnail(filePath: String): ImageBitmap? = runCatching {
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeFile(filePath, bounds)
+    if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+
+    val maxSide = maxOf(bounds.outWidth, bounds.outHeight)
+    var sampleSize = 1
+    while (maxSide / sampleSize > 240) {
+        sampleSize *= 2
+    }
+    val raw = BitmapFactory.decodeFile(
+        filePath,
+        BitmapFactory.Options().apply { inSampleSize = sampleSize },
+    ) ?: return null
+
+    val orientation = runCatching {
+        ExifInterface(filePath).getAttributeInt(
+            ExifInterface.TAG_ORIENTATION,
+            ExifInterface.ORIENTATION_NORMAL,
+        )
+    }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
+
+    val matrix = Matrix()
+    when (orientation) {
+        ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> matrix.setScale(-1f, 1f)
+        ExifInterface.ORIENTATION_ROTATE_180 -> matrix.setRotate(180f)
+        ExifInterface.ORIENTATION_FLIP_VERTICAL -> {
+            matrix.setRotate(180f)
+            matrix.postScale(-1f, 1f)
+        }
+        ExifInterface.ORIENTATION_TRANSPOSE -> {
+            matrix.setRotate(90f)
+            matrix.postScale(-1f, 1f)
+        }
+        ExifInterface.ORIENTATION_ROTATE_90 -> matrix.setRotate(90f)
+        ExifInterface.ORIENTATION_TRANSVERSE -> {
+            matrix.setRotate(-90f)
+            matrix.postScale(-1f, 1f)
+        }
+        ExifInterface.ORIENTATION_ROTATE_270 -> matrix.setRotate(270f)
+    }
+
+    val oriented = if (!matrix.isIdentity) {
+        Bitmap.createBitmap(raw, 0, 0, raw.width, raw.height, matrix, true).also {
+            if (it !== raw) raw.recycle()
+        }
+    } else {
+        raw
+    }
+    oriented.asImageBitmap()
+}.getOrNull()

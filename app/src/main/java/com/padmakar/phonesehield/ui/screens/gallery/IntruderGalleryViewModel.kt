@@ -591,20 +591,38 @@ class IntruderGalleryViewModel @Inject constructor(
                 stepKey = capturedStep.key,
                 stepTitle = capturedStep.shortTitle,
             )
+            val existingBeforeSave = preferencesRepository.observePreferences().first().ownerFaceTemplates
+            val previewPath = if (result is OwnerFaceExtractionResult.Success &&
+                FaceSignatureMatcher.findNearDuplicateTemplate(result.template, existingBeforeSave) == null
+            ) {
+                withContext(Dispatchers.IO) { imageStorage.saveOwnerPreviewPhoto(filePath) }
+            } else {
+                ""
+            }
             withContext(Dispatchers.IO) {
                 imageStorage.deleteFileAtPath(filePath)
             }
             isProcessingEnrollment.value = false
             when (result) {
                 is OwnerFaceExtractionResult.Success -> {
-                    val existing = preferencesRepository.observePreferences().first().ownerFaceTemplates
-                    val duplicate = FaceSignatureMatcher.findNearDuplicateTemplate(result.template, existing)
+                    val duplicate = FaceSignatureMatcher.findNearDuplicateTemplate(result.template, existingBeforeSave)
                     if (duplicate != null) {
                         enrollmentFeedback.value =
                             "Too similar to '${duplicate.label}'. Turn slightly or vary lighting for a distinct template." to true
                         return@launch
                     }
-                    preferencesRepository.addOwnerFaceTemplate(result.template)
+                    val previousStepPreview = existingBeforeSave
+                        .firstOrNull { it.qualityMetadata?.angleStepKey == capturedStep.key }
+                        ?.previewPhotoPath
+                    val templateWithPreview = if (previewPath.isNotBlank()) {
+                        result.template.copy(previewPhotoPath = previewPath)
+                    } else {
+                        result.template
+                    }
+                    preferencesRepository.addOwnerFaceTemplate(templateWithPreview)
+                    if (!previousStepPreview.isNullOrBlank() && previousStepPreview != previewPath) {
+                        withContext(Dispatchers.IO) { imageStorage.deleteFileAtPath(previousStepPreview) }
+                    }
                     val templates = preferencesRepository.observePreferences().first().ownerFaceTemplates
                     val enrolledKeys = templates.mapNotNull { it.qualityMetadata?.angleStepKey }.toSet()
                     val nextStep = OwnerEnrollmentStep.entries.firstOrNull { it.key !in enrolledKeys }
@@ -649,13 +667,21 @@ class IntruderGalleryViewModel @Inject constructor(
             val result = ownerFaceVerifier.extractFaceTemplate(
                 filePath = photo.filePath,
                 label = "Vault Confirmed Owner",
-                stepKey = "vault_confirmed",
+                stepKey = "",
                 stepTitle = "Vault Confirmed",
                 allowRelaxedQuality = true,
             )
             when (result) {
                 is OwnerFaceExtractionResult.Success -> {
-                    preferencesRepository.addOwnerFaceTemplate(result.template)
+                    val previewPath = withContext(Dispatchers.IO) {
+                        imageStorage.saveOwnerPreviewPhoto(photo.filePath)
+                    }
+                    val templateWithPreview = if (previewPath.isNotBlank()) {
+                        result.template.copy(previewPhotoPath = previewPath)
+                    } else {
+                        result.template
+                    }
+                    preferencesRepository.addOwnerFaceTemplate(templateWithPreview)
                     faceClusteringRepository.promotePhotoClusterToOwnerBeforeDismiss(photo.id)
                     val path = securityRepository.deleteIntruderPhoto(photo.id)
                     withContext(Dispatchers.IO) {
