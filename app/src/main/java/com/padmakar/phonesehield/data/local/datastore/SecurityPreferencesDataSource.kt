@@ -34,6 +34,7 @@ class SecurityPreferencesDataSource @Inject constructor(
         val FAILED_UNLOCK_THRESHOLD = intPreferencesKey("failed_unlock_threshold")
         val REPORT_RETENTION_DAYS = intPreferencesKey("report_retention_days")
         val AUTO_SIREN_ON_FAILED_AUTH = booleanPreferencesKey("auto_siren_on_failed_auth")
+        val AUTO_SIREN_ON_STRANGER_DETECTED = booleanPreferencesKey("auto_siren_on_stranger_detected")
         val CHARGER_UNPLUG_ALERT_ENABLED = booleanPreferencesKey("charger_unplug_alert_enabled")
         val TRUSTED_PACKAGES = stringSetPreferencesKey("trusted_packages")
         val LAST_NETWORK_SWEEP_MILLIS = longPreferencesKey("last_network_sweep_millis")
@@ -66,6 +67,7 @@ class SecurityPreferencesDataSource @Inject constructor(
             failedUnlockThreshold = prefs[Keys.FAILED_UNLOCK_THRESHOLD] ?: 3,
             reportRetentionDays = prefs[Keys.REPORT_RETENTION_DAYS] ?: 30,
             autoSirenOnFailedAuth = prefs[Keys.AUTO_SIREN_ON_FAILED_AUTH] ?: false,
+            autoSirenOnStrangerDetected = prefs[Keys.AUTO_SIREN_ON_STRANGER_DETECTED] ?: true,
             chargerUnplugAlertEnabled = prefs[Keys.CHARGER_UNPLUG_ALERT_ENABLED] ?: false,
             trustedPackages = prefs[Keys.TRUSTED_PACKAGES] ?: emptySet(),
             lastNetworkSweepMillis = prefs[Keys.LAST_NETWORK_SWEEP_MILLIS],
@@ -123,6 +125,10 @@ class SecurityPreferencesDataSource @Inject constructor(
 
     suspend fun setAutoSirenOnFailedAuth(enabled: Boolean) {
         dataStore.edit { it[Keys.AUTO_SIREN_ON_FAILED_AUTH] = enabled }
+    }
+
+    suspend fun setAutoSirenOnStrangerDetected(enabled: Boolean) {
+        dataStore.edit { it[Keys.AUTO_SIREN_ON_STRANGER_DETECTED] = enabled }
     }
 
     suspend fun setChargerUnplugAlertEnabled(enabled: Boolean) {

@@ -478,6 +478,10 @@ class FakePreferencesRepository : PreferencesRepository {
         prefsFlow.value = prefsFlow.value.copy(autoSirenOnFailedAuth = enabled)
     }
 
+    override suspend fun setAutoSirenOnStrangerDetected(enabled: Boolean) {
+        prefsFlow.value = prefsFlow.value.copy(autoSirenOnStrangerDetected = enabled)
+    }
+
     override suspend fun setChargerUnplugAlertEnabled(enabled: Boolean) {
         prefsFlow.value = prefsFlow.value.copy(chargerUnplugAlertEnabled = enabled)
     }

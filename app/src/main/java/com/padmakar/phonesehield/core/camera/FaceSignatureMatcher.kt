@@ -7,6 +7,7 @@ import kotlin.math.exp
 import kotlin.math.hypot
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
+import kotlin.math.tanh
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -155,6 +156,7 @@ data class OwnerFaceTemplate(
     val hogVector: List<Float> = emptyList(),
     val geometryVector: List<Float> = emptyList(),
     val deepEmbedding: List<Float> = emptyList(),
+    val identityVector: List<Float> = emptyList(),
     val detectorEngine: String = ENGINE_ML_KIT,
     val enrolledAtMillis: Long,
     val qualityMetadata: FaceQualityMetadata? = null,
@@ -186,7 +188,8 @@ object OwnerFaceProfileCodec {
                         it.edgeVector.size == FaceSignatureMatcher.VECTOR_LENGTH &&
                         (it.hogVector.isEmpty() || it.hogVector.size == FaceSignatureMatcher.HOG_VECTOR_LENGTH) &&
                         (it.geometryVector.isEmpty() || it.geometryVector.size == FaceSignatureMatcher.GEOMETRY_VECTOR_LENGTH) &&
-                        (it.deepEmbedding.isEmpty() || it.deepEmbedding.size >= FaceSignatureMatcher.MIN_DEEP_EMBEDDING_LENGTH)
+                        (it.deepEmbedding.isEmpty() || it.deepEmbedding.size >= FaceSignatureMatcher.MIN_DEEP_EMBEDDING_LENGTH) &&
+                        (it.identityVector.isEmpty() || it.identityVector.size == FaceSignatureMatcher.IDENTITY_VECTOR_LENGTH)
                 }
         }.getOrDefault(emptyList())
     }
@@ -195,6 +198,7 @@ object OwnerFaceProfileCodec {
 data class ProbeFaceFeatures(
     val lumaGrid16x16: FloatArray,
     val hogGrid24x24: FloatArray? = null,
+    val lumaGrid48x48: FloatArray? = null,
     val geometryVector: List<Float> = emptyList(),
     val deepEmbedding: List<Float> = emptyList(),
     val mirroredDeepEmbedding: List<Float> = emptyList(),
@@ -255,6 +259,8 @@ interface OwnerFaceVerifier {
 
 interface UnlockAlertNotifier {
     fun notifyStrangerUnlock(title: String, body: String)
+
+    fun triggerStrangerAlarm(reason: String) {}
 }
 
 object FaceSignatureMatcher {
@@ -271,6 +277,14 @@ object FaceSignatureMatcher {
     const val GEOMETRY_VECTOR_LENGTH = 8
     const val MIN_DEEP_EMBEDDING_LENGTH = 64
 
+    const val IDENTITY_GRID_SIZE = 48
+    const val IDENTITY_PATCH_LENGTH = IDENTITY_GRID_SIZE * IDENTITY_GRID_SIZE
+    const val DOG_VECTOR_LENGTH = VECTOR_LENGTH // 256 (16x16 downsampled Tan-Triggs DoG)
+    const val CSLBP_CELLS_PER_AXIS = 4
+    const val CSLBP_BINS = 16
+    const val CSLBP_VECTOR_LENGTH = CSLBP_CELLS_PER_AXIS * CSLBP_CELLS_PER_AXIS * CSLBP_BINS // 256
+    const val IDENTITY_VECTOR_LENGTH = DOG_VECTOR_LENGTH + CSLBP_VECTOR_LENGTH // 512
+
     const val MIN_MATCH_THRESHOLD_PERCENT = 50
     const val DEFAULT_MATCH_THRESHOLD_PERCENT = 65
     const val MAX_MATCH_THRESHOLD_PERCENT = 90
@@ -279,11 +293,26 @@ object FaceSignatureMatcher {
     const val MIN_VERIFICATION_FACE_WIDTH_RATIO = 0.15f
     const val MAX_VERIFICATION_YAW_DEGREES = 55f
     const val MAX_VERIFICATION_ROLL_DEGREES = 50f
-    const val MIN_CLEAR_FACE_CONTRAST = 0.025f
-    const val MIN_CLEAR_FACE_SHARPNESS = 0.012f
-    const val MIN_CLEAR_FACE_LUMA = 0.055f
-    const val MAX_CLEAR_FACE_LUMA = 0.945f
+    const val MIN_CLEAR_FACE_CONTRAST = 0.022f
+    const val MIN_CLEAR_FACE_SHARPNESS = 0.008f
+    const val MIN_CLEAR_FACE_LUMA = 0.045f
+    const val MAX_CLEAR_FACE_LUMA = 0.955f
     const val NEAR_DUPLICATE_SIMILARITY_THRESHOLD = 0.965f
+
+    private val ovalWeights16x16: FloatArray by lazy {
+        FloatArray(VECTOR_LENGTH) { idx ->
+            val x = idx % GRID_SIZE
+            val y = idx / GRID_SIZE
+            val dx = (x - 7.5f) / 6.2f
+            val dy = (y - 7.8f) / 6.8f
+            val d2 = dx * dx + dy * dy
+            when {
+                d2 <= 1.0f -> 1.0f
+                d2 <= 1.45f -> 1.0f - ((d2 - 1.0f) / 0.45f) * 0.85f
+                else -> 0.15f
+            }
+        }
+    }
 
     /**
      * Contrast-Limited Adaptive Histogram Equalization (CLAHE) with bilinear tile interpolation
@@ -490,6 +519,152 @@ object FaceSignatureMatcher {
         return hog.toList()
     }
 
+    /**
+     * Computes a 512-D lighting-invariant, identity-discriminative facial descriptor from a 48x48
+     * eye-aligned luminance patch:
+     * - 256-D oval-masked Tan-Triggs Difference-of-Gaussians (DoG) map removing low-frequency room lighting
+     *   and average-face shading so individual eye/brow/nose/mouth contours stand out cleanly.
+     * - 256-D weighted Center-Symmetric Local Binary Pattern (CS-LBP) histogram over 4x4 inner facial cells.
+     */
+    fun computeIdentityDescriptor48x48(lumaPatch48x48: FloatArray): List<Float> {
+        require(lumaPatch48x48.size == IDENTITY_PATCH_LENGTH) {
+            "Expected $IDENTITY_PATCH_LENGTH luminance samples, got ${lumaPatch48x48.size}"
+        }
+        val n = IDENTITY_GRID_SIZE
+        val blurSmall = FloatArray(IDENTITY_PATCH_LENGTH)
+        val blurLarge = FloatArray(IDENTITY_PATCH_LENGTH)
+
+        // Pass 1: 3x3 Gaussian-weighted smoothing (sigma ~0.85)
+        for (y in 0 until n) {
+            val yUp = (y - 1).coerceAtLeast(0)
+            val yDown = (y + 1).coerceAtMost(n - 1)
+            for (x in 0 until n) {
+                val xLeft = (x - 1).coerceAtLeast(0)
+                val xRight = (x + 1).coerceAtMost(n - 1)
+                val c = 4f * lumaPatch48x48[y * n + x]
+                val axial = 2f * (
+                    lumaPatch48x48[y * n + xLeft] +
+                        lumaPatch48x48[y * n + xRight] +
+                        lumaPatch48x48[yUp * n + x] +
+                        lumaPatch48x48[yDown * n + x]
+                    )
+                val diag = lumaPatch48x48[yUp * n + xLeft] +
+                    lumaPatch48x48[yUp * n + xRight] +
+                    lumaPatch48x48[yDown * n + xLeft] +
+                    lumaPatch48x48[yDown * n + xRight]
+                blurSmall[y * n + x] = (c + axial + diag) / 16f
+            }
+        }
+
+        // Pass 2: 9x9 separable box blur to strip global illumination and shared face-brightness envelope
+        val horiz = FloatArray(IDENTITY_PATCH_LENGTH)
+        for (y in 0 until n) {
+            val row = y * n
+            for (x in 0 until n) {
+                var sum = 0f
+                for (dx in -4..4) {
+                    sum += lumaPatch48x48[row + (x + dx).coerceIn(0, n - 1)]
+                }
+                horiz[row + x] = sum / 9f
+            }
+        }
+        for (y in 0 until n) {
+            for (x in 0 until n) {
+                var sum = 0f
+                for (dy in -4..4) {
+                    sum += horiz[(y + dy).coerceIn(0, n - 1) * n + x]
+                }
+                blurLarge[y * n + x] = sum / 9f
+            }
+        }
+
+        val rawDog = FloatArray(IDENTITY_PATCH_LENGTH)
+        var sqDog = 0f
+        for (i in rawDog.indices) {
+            val d = blurSmall[i] - blurLarge[i]
+            rawDog[i] = d
+            sqDog += d * d
+        }
+        val rmsDog = sqrt(sqDog / rawDog.size).coerceAtLeast(1e-4f)
+        val scale = 1.6f * rmsDog
+
+        // Tanh compression + elliptical inner-face mask (zeros out wall/hair corners)
+        val maskedDog = FloatArray(IDENTITY_PATCH_LENGTH)
+        for (y in 0 until n) {
+            val dy = (y - 25.0f) / 19.5f
+            for (x in 0 until n) {
+                val dx = (x - 23.5f) / 16.5f
+                val d2 = dx * dx + dy * dy
+                val mask = when {
+                    d2 <= 1.0f -> 1.0f
+                    d2 <= 1.25f -> 1.0f - ((d2 - 1.0f) / 0.25f)
+                    else -> 0.0f
+                }
+                val idx = y * n + x
+                val compressed = tanh((rawDog[idx] / scale).toDouble()).toFloat()
+                maskedDog[idx] = compressed * mask
+            }
+        }
+
+        val dog16 = FloatArray(DOG_VECTOR_LENGTH)
+        for (gy in 0 until GRID_SIZE) {
+            val sy0 = gy * 3
+            for (gx in 0 until GRID_SIZE) {
+                val sx0 = gx * 3
+                var sum = 0f
+                for (yy in sy0 until sy0 + 3) {
+                    val row = yy * n
+                    for (xx in sx0 until sx0 + 3) {
+                        sum += maskedDog[row + xx]
+                    }
+                }
+                dog16[gy * GRID_SIZE + gx] = sum / 9f
+            }
+        }
+        val dogNorm = zAndL2Normalize(dog16)
+
+        // Part 2: Weighted Inner-Face CS-LBP (4x4 spatial cells x 16 pattern bins = 256)
+        val equalized48 = applyClahe(lumaPatch48x48, n, n, tilesX = 6, tilesY = 6)
+        val csLbp = FloatArray(CSLBP_VECTOR_LENGTH)
+        val cellSize = 9 // 4 * 9 = 36 inner box [6 until 42]
+        val startOffset = 6
+        val thresh = 0.022f
+
+        for (cy in 0 until CSLBP_CELLS_PER_AXIS) {
+            val rowWeight = when (cy) {
+                0 -> 1.15f // Eyebrow / upper bridge
+                1 -> 1.35f // Eyes & bridge
+                2 -> 1.10f // Nose & upper cheeks
+                else -> 1.20f // Mouth & chin
+            }
+            for (cx in 0 until CSLBP_CELLS_PER_AXIS) {
+                val colWeight = if (cx == 1 || cx == 2) 1.15f else 0.85f
+                val cellWeight = rowWeight * colWeight
+                val baseBin = (cy * CSLBP_CELLS_PER_AXIS + cx) * CSLBP_BINS
+                val y0 = startOffset + cy * cellSize
+                val x0 = startOffset + cx * cellSize
+                for (py in 0 until cellSize) {
+                    val y = y0 + py
+                    for (px in 0 until cellSize) {
+                        val x = x0 + px
+                        var code = 0
+                        if (equalized48[y * n + (x + 2)] - equalized48[y * n + (x - 2)] > thresh) code = code or 1
+                        if (equalized48[(y + 2) * n + (x + 2)] - equalized48[(y - 2) * n + (x - 2)] > thresh) code = code or 2
+                        if (equalized48[(y + 2) * n + x] - equalized48[(y - 2) * n + x] > thresh) code = code or 4
+                        if (equalized48[(y + 2) * n + (x - 2)] - equalized48[(y - 2) * n + (x + 2)] > thresh) code = code or 8
+                        csLbp[baseBin + code] += cellWeight
+                    }
+                }
+            }
+        }
+        val csLbpCentered = zAndL2Normalize(csLbp)
+
+        return buildList(IDENTITY_VECTOR_LENGTH) {
+            for (v in dogNorm) add(v)
+            for (v in csLbpCentered) add(v)
+        }
+    }
+
     fun mirrorGrid(grid: FloatArray, width: Int): FloatArray {
         require(grid.size == width * width) {
             "Expected ${width * width} samples, got ${grid.size}"
@@ -588,19 +763,42 @@ object FaceSignatureMatcher {
 
             val useDeep = candidate.deepEmbedding.size >= MIN_DEEP_EMBEDDING_LENGTH &&
                 other.deepEmbedding.size == candidate.deepEmbedding.size
-            val similarity = if (useDeep) {
-                val cos = cosineSimilaritySigned(candidate.deepEmbedding, other.deepEmbedding)
-                ((cos + 0.15f) / 0.80f).coerceIn(0f, 1f)
-            } else {
-                val lumaCos = cosineSimilarity(candidate.lumaVector, other.lumaVector)
-                val edgeCos = cosineSimilarity(candidate.edgeVector, other.edgeVector)
-                val hasHog = candidate.hogVector.size == HOG_VECTOR_LENGTH &&
-                    other.hogVector.size == HOG_VECTOR_LENGTH
-                if (hasHog) {
-                    val hogCos = cosineSimilarity(candidate.hogVector, other.hogVector)
-                    (0.34f * lumaCos + 0.26f * edgeCos + 0.40f * hogCos).coerceIn(0f, 1f)
-                } else {
-                    (0.58f * lumaCos + 0.42f * edgeCos).coerceIn(0f, 1f)
+            val useIdentity = candidate.identityVector.size == IDENTITY_VECTOR_LENGTH &&
+                other.identityVector.size == IDENTITY_VECTOR_LENGTH
+            val similarity = when {
+                useDeep -> {
+                    val cos = cosineSimilaritySigned(candidate.deepEmbedding, other.deepEmbedding)
+                    ((cos + 0.15f) / 0.80f).coerceIn(0f, 1f)
+                }
+                useIdentity -> {
+                    val dogCos = cosineSimilarity(
+                        candidate.identityVector.subList(0, DOG_VECTOR_LENGTH),
+                        other.identityVector.subList(0, DOG_VECTOR_LENGTH),
+                    )
+                    val lbpCos = cosineSimilarity(
+                        candidate.identityVector.subList(DOG_VECTOR_LENGTH, IDENTITY_VECTOR_LENGTH),
+                        other.identityVector.subList(DOG_VECTOR_LENGTH, IDENTITY_VECTOR_LENGTH),
+                    )
+                    val hogCos = if (candidate.hogVector.size == HOG_VECTOR_LENGTH &&
+                        other.hogVector.size == HOG_VECTOR_LENGTH
+                    ) {
+                        centeredHogSimilarity(candidate.hogVector, other.hogVector)
+                    } else {
+                        dogCos
+                    }
+                    (0.45f * dogCos + 0.30f * lbpCos + 0.25f * hogCos).coerceIn(0f, 1f)
+                }
+                else -> {
+                    val lumaCos = ovalMaskedCosine16(candidate.lumaVector, other.lumaVector)
+                    val edgeCos = ovalMaskedCosine16(candidate.edgeVector, other.edgeVector)
+                    val hasHog = candidate.hogVector.size == HOG_VECTOR_LENGTH &&
+                        other.hogVector.size == HOG_VECTOR_LENGTH
+                    if (hasHog) {
+                        val hogCos = centeredHogSimilarity(candidate.hogVector, other.hogVector)
+                        (0.32f * lumaCos + 0.24f * edgeCos + 0.44f * hogCos).coerceIn(0f, 1f)
+                    } else {
+                        (0.58f * lumaCos + 0.42f * edgeCos).coerceIn(0f, 1f)
+                    }
                 }
             }
 
@@ -629,6 +827,7 @@ object FaceSignatureMatcher {
         probeGeometry: List<Float>,
         template: OwnerFaceTemplate,
         probeDeep: List<Float> = emptyList(),
+        probeIdentity: List<Float> = emptyList(),
     ): Float {
         val hasDeep = probeDeep.size >= MIN_DEEP_EMBEDDING_LENGTH &&
             template.deepEmbedding.size == probeDeep.size
@@ -643,32 +842,64 @@ object FaceSignatureMatcher {
             probeEdge.size == VECTOR_LENGTH &&
             template.lumaVector.size == VECTOR_LENGTH &&
             template.edgeVector.size == VECTOR_LENGTH
+        val hasIdentity = probeIdentity.size == IDENTITY_VECTOR_LENGTH &&
+            template.identityVector.size == IDENTITY_VECTOR_LENGTH
 
         val structuralScore = if (hasClassicVectors) {
-            val lumaCosine = cosineSimilarity(probeLuma, template.lumaVector)
-            val edgeCosine = cosineSimilarity(probeEdge, template.edgeVector)
+            val lumaCosine = ovalMaskedCosine16(probeLuma, template.lumaVector)
+            val edgeCosine = ovalMaskedCosine16(probeEdge, template.edgeVector)
             val hasHog = probeHog.size == HOG_VECTOR_LENGTH && template.hogVector.size == HOG_VECTOR_LENGTH
             val hasGeometry = probeGeometry.size == GEOMETRY_VECTOR_LENGTH &&
                 template.geometryVector.size == GEOMETRY_VECTOR_LENGTH
-            when {
-                hasHog && hasGeometry -> {
-                    val hogCosine = cosineSimilarity(probeHog, template.hogVector)
-                    val geomSimilarity = rbfGeometrySimilarity(probeGeometry, template.geometryVector)
-                    (0.28f * lumaCosine) +
-                        (0.22f * edgeCosine) +
-                        (0.32f * hogCosine) +
-                        (0.18f * geomSimilarity)
-                }
-                hasHog -> {
-                    val hogCosine = cosineSimilarity(probeHog, template.hogVector)
-                    (0.34f * lumaCosine) +
-                        (0.26f * edgeCosine) +
-                        (0.40f * hogCosine)
-                }
-                else -> {
-                    (0.58f * lumaCosine) + (0.42f * edgeCosine)
-                }
-            }.coerceIn(0f, 1f)
+            val hogCosine = if (hasHog) centeredHogSimilarity(probeHog, template.hogVector) else 0f
+            val geomSimilarity = if (hasGeometry) rbfGeometrySimilarity(probeGeometry, template.geometryVector) else 0f
+
+            if (hasIdentity) {
+                val dogCosine = cosineSimilarity(
+                    probeIdentity.subList(0, DOG_VECTOR_LENGTH),
+                    template.identityVector.subList(0, DOG_VECTOR_LENGTH),
+                )
+                val csLbpCosine = cosineSimilarity(
+                    probeIdentity.subList(DOG_VECTOR_LENGTH, IDENTITY_VECTOR_LENGTH),
+                    template.identityVector.subList(DOG_VECTOR_LENGTH, IDENTITY_VECTOR_LENGTH),
+                )
+                when {
+                    hasHog && hasGeometry ->
+                        (0.34f * dogCosine) +
+                            (0.24f * csLbpCosine) +
+                            (0.18f * hogCosine) +
+                            (0.10f * lumaCosine) +
+                            (0.14f * geomSimilarity)
+                    hasHog ->
+                        (0.38f * dogCosine) +
+                            (0.28f * csLbpCosine) +
+                            (0.22f * hogCosine) +
+                            (0.12f * lumaCosine)
+                    hasGeometry ->
+                        (0.42f * dogCosine) +
+                            (0.30f * csLbpCosine) +
+                            (0.12f * lumaCosine) +
+                            (0.16f * geomSimilarity)
+                    else ->
+                        (0.48f * dogCosine) +
+                            (0.36f * csLbpCosine) +
+                            (0.16f * lumaCosine)
+                }.coerceIn(0f, 1f)
+            } else {
+                when {
+                    hasHog && hasGeometry ->
+                        (0.24f * lumaCosine) +
+                            (0.18f * edgeCosine) +
+                            (0.36f * hogCosine) +
+                            (0.22f * geomSimilarity)
+                    hasHog ->
+                        (0.30f * lumaCosine) +
+                            (0.22f * edgeCosine) +
+                            (0.48f * hogCosine)
+                    else ->
+                        (0.58f * lumaCosine) + (0.42f * edgeCosine)
+                }.coerceIn(0f, 1f)
+            }
         } else {
             0f
         }
@@ -704,6 +935,11 @@ object FaceSignatureMatcher {
         val mirroredHog = probe.hogGrid24x24?.takeIf { it.size == HOG_PATCH_LENGTH }
             ?.let { computeHogDescriptor24x24(mirrorGrid(it, HOG_GRID_SIZE)) }
             ?: emptyList()
+
+        val valid48 = probe.lumaGrid48x48?.takeIf { it.size == IDENTITY_PATCH_LENGTH }
+        val directIdentity = valid48?.let { computeIdentityDescriptor48x48(it) }.orEmpty()
+        val mirroredIdentity = valid48?.let { computeIdentityDescriptor48x48(mirrorGrid(it, IDENTITY_GRID_SIZE)) }.orEmpty()
+
         val mirroredGeometry = mirrorGeometryVector(probe.geometryVector)
         val mirroredDeep = probe.mirroredDeepEmbedding.ifEmpty { probe.deepEmbedding }
 
@@ -717,6 +953,7 @@ object FaceSignatureMatcher {
                 probeGeometry = probe.geometryVector,
                 template = template,
                 probeDeep = probe.deepEmbedding,
+                probeIdentity = directIdentity,
             )
             val mirroredScore = scoreTemplateEnsemble(
                 probeLuma = mirroredLuma,
@@ -725,6 +962,7 @@ object FaceSignatureMatcher {
                 probeGeometry = mirroredGeometry,
                 template = template,
                 probeDeep = mirroredDeep,
+                probeIdentity = mirroredIdentity,
             )
             val candidateScore = maxOf(directScore, mirroredScore)
             if (candidateScore > bestScore) {
@@ -943,6 +1181,27 @@ object FaceSignatureMatcher {
         return (dot / denom).coerceIn(-1f, 1f)
     }
 
+    private fun ovalMaskedCosine16(a: List<Float>, b: List<Float>): Float {
+        if (a.size != VECTOR_LENGTH || b.size != VECTOR_LENGTH) return cosineSimilarity(a, b)
+        val w = ovalWeights16x16
+        val wa = FloatArray(VECTOR_LENGTH) { idx -> a[idx] * w[idx] }
+        val wb = FloatArray(VECTOR_LENGTH) { idx -> b[idx] * w[idx] }
+        val na = zAndL2Normalize(wa)
+        val nb = zAndL2Normalize(wb)
+        var dot = 0f
+        for (i in 0 until VECTOR_LENGTH) dot += na[i] * nb[i]
+        return dot.coerceIn(0f, 1f)
+    }
+
+    private fun centeredHogSimilarity(a: List<Float>, b: List<Float>): Float {
+        if (a.size != b.size || a.isEmpty()) return 0f
+        val na = zAndL2Normalize(a.toFloatArray())
+        val nb = zAndL2Normalize(b.toFloatArray())
+        var dot = 0f
+        for (i in na.indices) dot += na[i] * nb[i]
+        return dot.coerceIn(0f, 1f)
+    }
+
     private fun rbfGeometrySimilarity(a: List<Float>, b: List<Float>): Float {
         if (a.size != b.size || a.isEmpty()) return 0f
         var sqDist = 0f
@@ -951,8 +1210,8 @@ object FaceSignatureMatcher {
             sqDist += d * d
         }
         val rms = sqrt(sqDist / a.size)
-        // Gaussian RBF kernel calibrated so ~0.04 ratio drift stays >0.85, while >0.25 structural shift drops <0.30
-        return exp(-(rms * rms) / 0.032f).coerceIn(0f, 1f)
+        // Calibrated tighter RBF so same-person ~0.03-0.05 drift scores ~0.81-0.93 while distinct faces (~0.10-0.14) drop ~0.20-0.43
+        return exp(-(rms * rms) / 0.012f).coerceIn(0f, 1f)
     }
 }
 

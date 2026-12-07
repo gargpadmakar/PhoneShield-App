@@ -439,4 +439,43 @@ class PhoneShieldRobolectricSuiteTest {
         assertTrue(forensicText.contains("PHONESHIELD ENDPOINT DETECTION & RESPONSE (EDR) TELEMETRY REPORT"))
         assertTrue(forensicText.contains("NETWORK & TRANSPORT"))
     }
+
+    @Test
+    fun `global active alarm banner is visible across screens and stops alarm when clicked`() {
+        var stopped = false
+        composeTestRule.setContent {
+            PhoneShieldTheme(themeMode = ThemeMode.DARK) {
+                PhoneShieldScaffold(
+                    shellState = AppShellState(
+                        preferences = SecurityPreferences(themeMode = ThemeMode.DARK),
+                        summary = SecuritySummary(),
+                        isBiometricUnlocked = true,
+                        isAlarmActive = true,
+                        alarmReason = "Stranger Unlock Detected",
+                    ),
+                    onStopAlarm = { stopped = true },
+                    dashboardContent = { _, _, _ ->
+                        Box(Modifier.fillMaxSize().testTag("dashboard_screen")) { Text("Dashboard") }
+                    },
+                    historyContent = {
+                        Box(Modifier.fillMaxSize().testTag("activity_history_screen")) { Text("History") }
+                    },
+                    galleryContent = {
+                        Box(Modifier.fillMaxSize().testTag("intruder_gallery_screen")) { Text("Gallery") }
+                    },
+                    reportsContent = {
+                        Box(Modifier.fillMaxSize().testTag("reports_screen")) { Text("Reports") }
+                    },
+                    settingsContent = {
+                        Box(Modifier.fillMaxSize().testTag("settings_screen")) { Text("Settings") }
+                    },
+                )
+            }
+        }
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("global_active_alarm_banner").assertIsDisplayed()
+        composeTestRule.onNodeWithText("Intruder Alarm Ringing").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("global_stop_alarm_button").assertIsDisplayed().performClick()
+        assertTrue(stopped)
+    }
 }

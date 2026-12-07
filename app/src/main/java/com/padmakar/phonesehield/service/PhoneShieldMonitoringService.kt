@@ -264,15 +264,16 @@ class PhoneShieldMonitoringService : Service() {
                                         timestampMillis = timestamp,
                                     )
                                 )
+                                antiTheftAlarmManager.startAlarm(
+                                    reason = "Charger unplugged while Charger Unplug Guard was armed.",
+                                )
                                 if (prefs.notificationsEnabled) {
                                     notificationManager.postSecurityAlert(
                                         title = "Charger Disconnected",
                                         body = "PhoneShield detected power removal while Charger Unplug Guard was enabled.",
+                                        includeStopAlarmAction = true,
                                     )
                                 }
-                                antiTheftAlarmManager.startAlarm(
-                                    reason = "Charger unplugged while Charger Unplug Guard was armed.",
-                                )
                             }
                         }
                         else -> Unit

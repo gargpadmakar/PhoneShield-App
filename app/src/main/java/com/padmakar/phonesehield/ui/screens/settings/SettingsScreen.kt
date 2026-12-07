@@ -26,8 +26,8 @@ import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.DeleteSweep
 import androidx.compose.material.icons.filled.Face
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.Lock
-import androidx.compose.material.icons.filled.MenuBook
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.PrivacyTip
@@ -650,6 +650,33 @@ fun SettingsScreen(
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
+                        if (uiState.cameraAvailability == CameraMonitoringAvailability.MONITORING_STOPPED ||
+                            uiState.cameraAvailability == CameraMonitoringAvailability.FGS_CAMERA_REBIND_REQUIRED
+                        ) {
+                            OutlinedButton(
+                                onClick = viewModel::armStrangerGuard,
+                                modifier = Modifier.testTag("settings_arm_unlock_guard_button"),
+                            ) {
+                                Text(
+                                    if (uiState.isServiceRunning) "Re-arm Stranger Camera Guard"
+                                    else "Start & Arm Stranger Guard"
+                                )
+                            }
+                        }
+                        if (!perms.hasNotificationPermission || !prefs.notificationsEnabled || !prefs.suspiciousAlertsEnabled) {
+                            Text(
+                                text = when {
+                                    !perms.hasNotificationPermission ->
+                                        "Heads-up alerts paused: allow Notification permission below so Stranger alerts appear immediately."
+                                    !prefs.notificationsEnabled || !prefs.suspiciousAlertsEnabled ->
+                                        "Heads-up alerts paused: enable Security Alert Notifications and Suspicious Activity Alerts below."
+                                    else -> ""
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = securityColors.alertRed,
+                                modifier = Modifier.testTag("stranger_alert_readiness_warning"),
+                            )
+                        }
                     }
                 }
 
@@ -702,6 +729,29 @@ fun SettingsScreen(
                     onCheckedChange = viewModel::setChargerUnplugAlertEnabled,
                     testTag = "switch_charger_unplug_guard",
                 )
+
+                HorizontalDivider(color = securityColors.cardBorder)
+
+                SettingsSwitchRow(
+                    title = "Stranger Alert Alarm (Siren)",
+                    subtitle = if (prefs.hasOwnerFaceProfile) {
+                        "Sound loud alarm, vibration & flash strobe immediately when an unrecognized person unlocks your phone"
+                    } else {
+                        "Sound loud alarm when a stranger unlocks (enroll your Owner Face above to identify strangers)"
+                    },
+                    checked = prefs.autoSirenOnStrangerDetected,
+                    onCheckedChange = viewModel::setAutoSirenOnStrangerDetected,
+                    testTag = "switch_auto_siren_stranger",
+                )
+
+                if (uiState.isAlarmActive) {
+                    OutlinedButton(
+                        onClick = viewModel::stopActiveAlarm,
+                        modifier = Modifier.testTag("settings_stop_active_alarm_button"),
+                    ) {
+                        Text("Stop Ringing Alarm")
+                    }
+                }
 
                 HorizontalDivider(color = securityColors.cardBorder)
 
@@ -1039,7 +1089,7 @@ fun SettingsScreen(
                         modifier = Modifier.testTag("settings_open_user_manual_button"),
                     ) {
                         Icon(
-                            imageVector = Icons.Filled.MenuBook,
+                            imageVector = Icons.AutoMirrored.Filled.MenuBook,
                             contentDescription = null,
                             modifier = Modifier.padding(end = 6.dp),
                         )

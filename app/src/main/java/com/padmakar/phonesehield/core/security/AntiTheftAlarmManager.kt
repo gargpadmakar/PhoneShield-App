@@ -4,12 +4,16 @@ import android.content.Context
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraManager
 import android.media.AudioAttributes
+import android.media.AudioManager
 import android.media.MediaPlayer
 import android.media.RingtoneManager
+import android.media.ToneGenerator
 import android.os.Build
+import android.os.VibrationAttributes
 import android.os.VibrationEffect
 import android.os.Vibrator
 import android.os.VibratorManager
+import com.padmakar.phonesehield.core.notification.PhoneShieldNotificationManager
 import dagger.hilt.android.qualifiers.ApplicationContext
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -24,18 +28,26 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
+interface AlarmControlHandle {
+    val isAlarmActive: StateFlow<Boolean>
+    val activeReason: StateFlow<String?>
+    fun stopAlarm()
+}
+
 @Singleton
 class AntiTheftAlarmManager @Inject constructor(
     @ApplicationContext private val context: Context,
-) {
+    private val notificationManager: PhoneShieldNotificationManager,
+) : AlarmControlHandle {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val _isAlarmActive = MutableStateFlow(false)
-    val isAlarmActive: StateFlow<Boolean> = _isAlarmActive.asStateFlow()
+    override val isAlarmActive: StateFlow<Boolean> = _isAlarmActive.asStateFlow()
 
     private val _activeReason = MutableStateFlow<String?>(null)
-    val activeReason: StateFlow<String?> = _activeReason.asStateFlow()
+    override val activeReason: StateFlow<String?> = _activeReason.asStateFlow()
 
     private var mediaPlayer: MediaPlayer? = null
+    private var toneGenerator: ToneGenerator? = null
     private var strobeAndTimeoutJob: Job? = null
     private var torchCameraId: String? = null
 
@@ -49,8 +61,18 @@ class AntiTheftAlarmManager @Inject constructor(
         _isAlarmActive.value = true
         _activeReason.value = reason
 
-        startAudioAlarm()
+        val mediaStarted = startAudioAlarm()
+        val fallbackTone = if (!mediaStarted) {
+            runCatching { ToneGenerator(AudioManager.STREAM_ALARM, 100) }.getOrNull().also {
+                toneGenerator = it
+            }
+        } else {
+            null
+        }
         startVibration()
+        runCatching {
+            notificationManager.postActiveAlarmNotification(reason = reason)
+        }
 
         strobeAndTimeoutJob = scope.launch {
             val startedAt = System.currentTimeMillis()
@@ -62,25 +84,34 @@ class AntiTheftAlarmManager @Inject constructor(
             torchCameraId = if (cameraManager != null) findFlashCameraId(cameraManager) else null
 
             var torchOn = false
+            var tick = 0
             while (isActive && _isAlarmActive.value) {
                 if (System.currentTimeMillis() - startedAt >= autoStopAfterMillis) {
                     stopAlarm()
                     break
+                }
+                if (fallbackTone != null && tick % 2 == 0) {
+                    runCatching { fallbackTone.startTone(ToneGenerator.TONE_CDMA_EMERGENCY_RINGBACK, 280) }
                 }
                 val camId = torchCameraId
                 if (cameraManager != null && camId != null) {
                     torchOn = !torchOn
                     runCatching { cameraManager.setTorchMode(camId, torchOn) }
                 }
+                tick++
                 delay(320L)
             }
         }
     }
 
     @Synchronized
-    fun stopAlarm() {
+    override fun stopAlarm() {
         strobeAndTimeoutJob?.cancel()
         strobeAndTimeoutJob = null
+
+        runCatching {
+            notificationManager.cancelActiveAlarmNotification()
+        }
 
         runCatching {
             val camId = torchCameraId
@@ -102,6 +133,12 @@ class AntiTheftAlarmManager @Inject constructor(
         mediaPlayer = null
 
         runCatching {
+            toneGenerator?.stopTone()
+            toneGenerator?.release()
+        }
+        toneGenerator = null
+
+        runCatching {
             val vibrator = getVibrator()
             vibrator?.cancel()
         }
@@ -110,36 +147,59 @@ class AntiTheftAlarmManager @Inject constructor(
         _activeReason.value = null
     }
 
-    private fun startAudioAlarm() {
-        runCatching {
-            val alarmUri = RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM)
-                ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE)
-                ?: RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION)
-                ?: return
+    private fun startAudioAlarm(): Boolean {
+        val candidateUris = listOfNotNull(
+            runCatching { RingtoneManager.getDefaultUri(RingtoneManager.TYPE_ALARM) }.getOrNull(),
+            runCatching { RingtoneManager.getDefaultUri(RingtoneManager.TYPE_RINGTONE) }.getOrNull(),
+            runCatching { RingtoneManager.getDefaultUri(RingtoneManager.TYPE_NOTIFICATION) }.getOrNull(),
+        ).distinct()
 
-            val player = MediaPlayer().apply {
-                setAudioAttributes(
-                    AudioAttributes.Builder()
-                        .setUsage(AudioAttributes.USAGE_ALARM)
-                        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-                        .build()
-                )
-                setDataSource(context, alarmUri)
-                isLooping = true
-                prepare()
-                start()
+        for (uri in candidateUris) {
+            var candidatePlayer: MediaPlayer? = null
+            val started = runCatching {
+                candidatePlayer = MediaPlayer().apply {
+                    setAudioAttributes(
+                        AudioAttributes.Builder()
+                            .setUsage(AudioAttributes.USAGE_ALARM)
+                            .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                            .build()
+                    )
+                    setDataSource(context, uri)
+                    isLooping = true
+                    prepare()
+                    start()
+                }
+                mediaPlayer = candidatePlayer
+                true
+            }.getOrElse {
+                runCatching { candidatePlayer?.release() }
+                false
             }
-            mediaPlayer = player
+            if (started) return true
         }
+        return false
     }
 
     private fun startVibration() {
         runCatching {
             val vibrator = getVibrator() ?: return
             if (!vibrator.hasVibrator()) return
-            val pattern = longArrayOf(0L, 400L, 200L)
+            val pattern = longArrayOf(0L, 450L, 200L)
             val effect = VibrationEffect.createWaveform(pattern, 0)
-            vibrator.vibrate(effect)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                val attributes = VibrationAttributes.Builder()
+                    .setUsage(VibrationAttributes.USAGE_ALARM)
+                    .build()
+                vibrator.vibrate(effect, attributes)
+            } else {
+                @Suppress("DEPRECATION")
+                val audioAttributes = AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_ALARM)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                    .build()
+                @Suppress("DEPRECATION")
+                vibrator.vibrate(effect, audioAttributes)
+            }
         }
     }
 

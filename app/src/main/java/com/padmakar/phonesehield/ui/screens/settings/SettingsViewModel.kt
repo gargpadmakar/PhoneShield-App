@@ -9,6 +9,7 @@ import com.padmakar.phonesehield.core.camera.OwnerFaceExtractionResult
 import com.padmakar.phonesehield.core.camera.OwnerFaceVerifier
 import com.padmakar.phonesehield.core.camera.OwnerVerificationOutcome
 import com.padmakar.phonesehield.core.camera.UnlockMonitoringCoordinator
+import com.padmakar.phonesehield.core.security.AntiTheftAlarmManager
 import com.padmakar.phonesehield.core.security.PermissionStatusChecker
 import com.padmakar.phonesehield.core.storage.IntruderImageStorage
 import com.padmakar.phonesehield.domain.model.CameraMonitoringAvailability
@@ -48,6 +49,7 @@ data class SettingsUiState(
     val enrollmentFeedback: String? = null,
     val enrollmentFeedbackIsError: Boolean = false,
     val feedbackMessage: String? = null,
+    val isAlarmActive: Boolean = false,
 )
 
 @HiltViewModel
@@ -59,6 +61,7 @@ class SettingsViewModel @Inject constructor(
     private val imageStorage: IntruderImageStorage,
     private val unlockMonitoringCoordinator: UnlockMonitoringCoordinator,
     private val ownerFaceVerifier: OwnerFaceVerifier,
+    private val antiTheftAlarmManager: AntiTheftAlarmManager,
 ) : ViewModel() {
 
     private val permissionsFlow = MutableStateFlow(permissionChecker.getSnapshot())
@@ -95,7 +98,8 @@ class SettingsViewModel @Inject constructor(
         },
         overlayFlow,
         feedbackFlow,
-    ) { core, overlay, feedback ->
+        antiTheftAlarmManager.isAlarmActive,
+    ) { core, overlay, feedback, alarmActive ->
         val (running, cameraFgs) = core.serviceState
         val activeRunning = running && core.config.isMonitoringEnabled
         val availability = permissionChecker.evaluateCameraMonitoringAvailability(
@@ -118,6 +122,7 @@ class SettingsViewModel @Inject constructor(
             enrollmentFeedback = overlay.feedback?.first,
             enrollmentFeedbackIsError = overlay.feedback?.second == true,
             feedbackMessage = feedback,
+            isAlarmActive = alarmActive,
         )
     }.stateIn(
         scope = viewModelScope,
@@ -201,6 +206,15 @@ class SettingsViewModel @Inject constructor(
         viewModelScope.launch { preferencesRepository.setAutoSirenOnFailedAuth(enabled) }
     }
 
+    fun setAutoSirenOnStrangerDetected(enabled: Boolean) {
+        viewModelScope.launch { preferencesRepository.setAutoSirenOnStrangerDetected(enabled) }
+    }
+
+    fun stopActiveAlarm() {
+        antiTheftAlarmManager.stopAlarm()
+        feedbackFlow.value = "Alert alarm stopped."
+    }
+
     fun setBiometricLockEnabled(enabled: Boolean) {
         viewModelScope.launch {
             if (enabled && !permissionChecker.getSnapshot().isBiometricAvailable) {
@@ -236,16 +250,57 @@ class SettingsViewModel @Inject constructor(
             } else {
                 val consent = uiState.value.preferences.intruderCaptureConsent
                 val canArmFgs = consent && snap.hasCameraPermission && snap.hasFrontCamera
-                monitoringController.refreshCameraMonitoringMode(canArmFgs)
                 if (!snap.hasFrontCamera) {
+                    monitoringController.refreshCameraMonitoringMode(false)
                     feedbackFlow.value = "No front camera detected on this device; unlock events will log Photo Unavailable."
                 } else if (!snap.hasCameraPermission) {
+                    monitoringController.refreshCameraMonitoringMode(false)
                     feedbackFlow.value = "Grant Camera permission below to allow front-camera unlock capture."
                 } else if (!consent) {
+                    monitoringController.refreshCameraMonitoringMode(false)
                     feedbackFlow.value = "Enable Intruder Photo Capture Consent above before unlock capture can run."
-                } else if (uiState.value.isServiceRunning) {
-                    feedbackFlow.value = "Attempting to arm foreground camera session. If OS restricts it, stop and restart monitoring."
+                } else if (monitoringController.isServiceRunning.value) {
+                    if (!monitoringController.isCameraFgsActive.value) {
+                        monitoringController.stopMonitoring()
+                        kotlinx.coroutines.delay(250L)
+                        when (val res = monitoringController.startMonitoring(requestCameraFgs = true)) {
+                            MonitoringStartResult.Started ->
+                                feedbackFlow.value = "Stranger unlock front-camera guard armed."
+                            is MonitoringStartResult.Failed ->
+                                feedbackFlow.value = res.reason
+                        }
+                    }
+                } else {
+                    when (val res = monitoringController.startMonitoring(requestCameraFgs = true)) {
+                        MonitoringStartResult.Started ->
+                            feedbackFlow.value = "Monitoring started with front-camera unlock guard armed."
+                        is MonitoringStartResult.Failed ->
+                            feedbackFlow.value = res.reason
+                    }
                 }
+            }
+        }
+    }
+
+    fun armStrangerGuard() {
+        viewModelScope.launch {
+            val snap = permissionChecker.getSnapshot()
+            permissionsFlow.value = snap
+            val prefs = preferencesRepository.observePreferences().first()
+            val canArmFgs = prefs.unlockPhotoMonitoringEnabled &&
+                prefs.intruderCaptureConsent &&
+                snap.hasCameraPermission &&
+                snap.hasFrontCamera
+            if (!canArmFgs) return@launch
+            if (monitoringController.isServiceRunning.value) {
+                monitoringController.stopMonitoring()
+                kotlinx.coroutines.delay(250L)
+            }
+            when (val res = monitoringController.startMonitoring(requestCameraFgs = true)) {
+                MonitoringStartResult.Started ->
+                    feedbackFlow.value = "Stranger unlock guard armed with front-camera foreground access."
+                is MonitoringStartResult.Failed ->
+                    feedbackFlow.value = res.reason
             }
         }
     }

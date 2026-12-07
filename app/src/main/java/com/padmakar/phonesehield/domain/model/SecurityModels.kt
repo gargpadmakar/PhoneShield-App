@@ -283,6 +283,7 @@ data class SecurityPreferences(
     val failedUnlockThreshold: Int = 3,
     val reportRetentionDays: Int = 30,
     val autoSirenOnFailedAuth: Boolean = false,
+    val autoSirenOnStrangerDetected: Boolean = true,
     val chargerUnplugAlertEnabled: Boolean = false,
     val trustedPackages: Set<String> = emptySet(),
     val lastNetworkSweepMillis: Long? = null,

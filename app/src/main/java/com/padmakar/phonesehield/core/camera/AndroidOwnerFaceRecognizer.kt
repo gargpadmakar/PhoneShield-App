@@ -16,6 +16,7 @@ import com.google.mlkit.vision.face.FaceDetection
 import com.google.mlkit.vision.face.FaceDetectorOptions
 import com.google.mlkit.vision.face.FaceLandmark
 import com.padmakar.phonesehield.core.notification.PhoneShieldNotificationManager
+import com.padmakar.phonesehield.core.security.AntiTheftAlarmManager
 import java.io.File
 import java.util.UUID
 import javax.inject.Inject
@@ -34,12 +35,19 @@ import kotlinx.coroutines.withContext
 @Singleton
 class AndroidUnlockAlertNotifier @Inject constructor(
     private val notificationManager: PhoneShieldNotificationManager,
+    private val antiTheftAlarmManager: AntiTheftAlarmManager,
 ) : UnlockAlertNotifier {
     override fun notifyStrangerUnlock(title: String, body: String) {
         notificationManager.postSecurityAlert(
             title = title,
             body = body,
+            notificationId = notificationManager.nextStrangerAlertNotificationId(),
+            includeStopAlarmAction = antiTheftAlarmManager.isAlarmActive.value,
         )
+    }
+
+    override fun triggerStrangerAlarm(reason: String) {
+        antiTheftAlarmManager.startAlarm(reason = reason)
     }
 }
 
@@ -81,13 +89,19 @@ class AndroidOwnerFaceRecognizer @Inject constructor(
                 for (face in mlFaces) {
                     val box = face.boundingBox
                     val features = extractMlKitProbeFeatures(oriented, face) ?: continue
+                    val clarityGrid = features.hogGrid24x24 ?: features.lumaGrid16x16
+                    val claritySide = if (features.hogGrid24x24 != null) {
+                        FaceSignatureMatcher.HOG_GRID_SIZE
+                    } else {
+                        FaceSignatureMatcher.GRID_SIZE
+                    }
                     val isClear = FaceSignatureMatcher.isClearVerificationFace(
                         faceBoxWidthPx = box.width(),
                         frameWidthPx = oriented.width,
                         yawDegrees = face.headEulerAngleY,
                         rollDegrees = face.headEulerAngleZ,
-                        lumaGrid = features.lumaGrid16x16,
-                        gridSide = FaceSignatureMatcher.GRID_SIZE,
+                        lumaGrid = clarityGrid,
+                        gridSide = claritySide,
                     )
                     if (!isClear) continue
 
@@ -120,13 +134,19 @@ class AndroidOwnerFaceRecognizer @Inject constructor(
                 return@withContext OwnerVerificationOutcome.NoClearFaceDetected
             }
             val evaluatedFallback = fallbackFaces.mapNotNull { candidate ->
+                val clarityGrid = candidate.features.hogGrid24x24 ?: candidate.features.lumaGrid16x16
+                val claritySide = if (candidate.features.hogGrid24x24 != null) {
+                    FaceSignatureMatcher.HOG_GRID_SIZE
+                } else {
+                    FaceSignatureMatcher.GRID_SIZE
+                }
                 val clear = FaceSignatureMatcher.isClearVerificationFace(
                     faceBoxWidthPx = candidate.faceWidthPx,
                     frameWidthPx = oriented.width,
                     yawDegrees = 0f,
                     rollDegrees = 0f,
-                    lumaGrid = candidate.features.lumaGrid16x16,
-                    gridSide = FaceSignatureMatcher.GRID_SIZE,
+                    lumaGrid = clarityGrid,
+                    gridSide = claritySide,
                 )
                 if (!clear) return@mapNotNull null
                 val (bestScore, matchedTemplateId) = FaceSignatureMatcher.scoreProbeAgainstTemplates(
@@ -193,10 +213,16 @@ class AndroidOwnerFaceRecognizer @Inject constructor(
                 val features = extractMlKitProbeFeatures(oriented, face)
                     ?: return@withContext OwnerFaceExtractionResult.NoFaceDetected
 
-                val (meanLuma, contrastLuma) = FaceSignatureMatcher.computeIlluminationStats(features.lumaGrid16x16)
+                val clarityGrid = features.hogGrid24x24 ?: features.lumaGrid16x16
+                val claritySide = if (features.hogGrid24x24 != null) {
+                    FaceSignatureMatcher.HOG_GRID_SIZE
+                } else {
+                    FaceSignatureMatcher.GRID_SIZE
+                }
+                val (meanLuma, contrastLuma) = FaceSignatureMatcher.computeIlluminationStats(clarityGrid)
                 val sharpness = FaceSignatureMatcher.computeGradientSharpness(
-                    features.lumaGrid16x16,
-                    FaceSignatureMatcher.GRID_SIZE,
+                    clarityGrid,
+                    claritySide,
                 )
                 if (contrastLuma < FaceSignatureMatcher.MIN_CLEAR_FACE_CONTRAST ||
                     meanLuma < FaceSignatureMatcher.MIN_CLEAR_FACE_LUMA ||
@@ -211,6 +237,9 @@ class AndroidOwnerFaceRecognizer @Inject constructor(
                 val (lumaVector, edgeVector) = FaceSignatureMatcher.computeVectorsFromLumaGrid(features.lumaGrid16x16)
                 val hogVector = features.hogGrid24x24
                     ?.let { FaceSignatureMatcher.computeHogDescriptor24x24(it) }
+                    .orEmpty()
+                val identityVector = features.lumaGrid48x48
+                    ?.let { FaceSignatureMatcher.computeIdentityDescriptor48x48(it) }
                     .orEmpty()
                 val engineName = if (features.deepEmbedding.isNotEmpty()) {
                     OwnerFaceTemplate.ENGINE_TFLITE_ML_KIT
@@ -227,6 +256,7 @@ class AndroidOwnerFaceRecognizer @Inject constructor(
                         hogVector = hogVector,
                         geometryVector = features.geometryVector,
                         deepEmbedding = features.deepEmbedding,
+                        identityVector = identityVector,
                         detectorEngine = engineName,
                         enrolledAtMillis = nowMillis,
                         qualityMetadata = FaceQualityMetadata(
@@ -268,6 +298,9 @@ class AndroidOwnerFaceRecognizer @Inject constructor(
             val hogVector = fallback.features.hogGrid24x24
                 ?.let { FaceSignatureMatcher.computeHogDescriptor24x24(it) }
                 .orEmpty()
+            val identityVector = fallback.features.lumaGrid48x48
+                ?.let { FaceSignatureMatcher.computeIdentityDescriptor48x48(it) }
+                .orEmpty()
             OwnerFaceExtractionResult.Success(
                 OwnerFaceTemplate(
                     id = UUID.randomUUID().toString(),
@@ -277,6 +310,7 @@ class AndroidOwnerFaceRecognizer @Inject constructor(
                     hogVector = hogVector,
                     geometryVector = emptyList(),
                     deepEmbedding = fallback.features.deepEmbedding,
+                    identityVector = identityVector,
                     detectorEngine = if (fallback.features.deepEmbedding.isNotEmpty()) {
                         OwnerFaceTemplate.ENGINE_TFLITE_ML_KIT
                     } else {
@@ -343,6 +377,7 @@ class AndroidOwnerFaceRecognizer @Inject constructor(
 
         return try {
             val luma112 = readNormalizedLumaArray(alignedCrop, ALIGNED_CROP_SIZE)
+            val luma48 = areaDownsample(luma112, ALIGNED_CROP_SIZE, FaceSignatureMatcher.IDENTITY_GRID_SIZE)
             val luma24 = areaDownsample(luma112, ALIGNED_CROP_SIZE, FaceSignatureMatcher.HOG_GRID_SIZE)
             val luma16 = areaDownsample(luma112, ALIGNED_CROP_SIZE, FaceSignatureMatcher.GRID_SIZE)
             val geometry = computeLandmarkGeometryVector(
@@ -359,6 +394,7 @@ class AndroidOwnerFaceRecognizer @Inject constructor(
             ProbeFaceFeatures(
                 lumaGrid16x16 = luma16,
                 hogGrid24x24 = luma24,
+                lumaGrid48x48 = luma48,
                 geometryVector = geometry,
                 deepEmbedding = deepPair?.direct.orEmpty(),
                 mirroredDeepEmbedding = deepPair?.mirrored.orEmpty(),
@@ -590,6 +626,7 @@ class AndroidOwnerFaceRecognizer @Inject constructor(
                     val features = ProbeFaceFeatures(
                         lumaGrid16x16 = areaDownsample(luma112, ALIGNED_CROP_SIZE, FaceSignatureMatcher.GRID_SIZE),
                         hogGrid24x24 = areaDownsample(luma112, ALIGNED_CROP_SIZE, FaceSignatureMatcher.HOG_GRID_SIZE),
+                        lumaGrid48x48 = areaDownsample(luma112, ALIGNED_CROP_SIZE, FaceSignatureMatcher.IDENTITY_GRID_SIZE),
                         geometryVector = emptyList(),
                         deepEmbedding = deepPair?.direct.orEmpty(),
                         mirroredDeepEmbedding = deepPair?.mirrored.orEmpty(),

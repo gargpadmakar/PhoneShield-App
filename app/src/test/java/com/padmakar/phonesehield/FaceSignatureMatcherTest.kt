@@ -579,4 +579,174 @@ class FaceSignatureMatcherTest {
         assertFalse((twoStrangers as OwnerVerificationOutcome.StrangerDetected).ownerPresentInStrictMode)
         assertEquals(2, twoStrangers.unknownFacesCount)
     }
+
+    private fun buildRealisticHumanFace48(
+        isStranger: Boolean,
+        brightnessOffset: Float = 0f,
+        contrastScale: Float = 1f,
+        sideShadow: Float = 0f,
+    ): FloatArray {
+        val n = FaceSignatureMatcher.IDENTITY_GRID_SIZE
+        val patch = FloatArray(n * n)
+        for (y in 0 until n) {
+            val yn = y / n.toFloat()
+            for (x in 0 until n) {
+                val xn = x / n.toFloat()
+                // Background wall (identical for both people in same room!)
+                var v = 0.72f
+                val faceDx = (xn - 0.50f) / if (isStranger) 0.36f else 0.30f
+                val faceDy = (yn - 0.52f) / if (isStranger) 0.41f else 0.43f
+                val insideFace = faceDx * faceDx + faceDy * faceDy <= 1.0f
+                if (insideFace) {
+                    // Skin base + subtle cheek shading
+                    v = if (isStranger) 0.54f else 0.62f
+                    // Canonical eye centers pinned at (0.30, 0.36) and (0.70, 0.36) for BOTH faces
+                    val eyeRx = if (isStranger) 0.085f else 0.062f
+                    val eyeRy = if (isStranger) 0.042f else 0.032f
+                    val leftEyeD2 = ((xn - 0.30f) / eyeRx).let { it * it } + ((yn - 0.36f) / eyeRy).let { it * it }
+                    val rightEyeD2 = ((xn - 0.70f) / eyeRx).let { it * it } + ((yn - 0.36f) / eyeRy).let { it * it }
+                    if (leftEyeD2 <= 1f || rightEyeD2 <= 1f) {
+                        v -= if (isStranger) 0.22f else 0.34f
+                    }
+                    // Eyebrows: arched vs straight thick flat brow
+                    val browY = if (isStranger) 0.26f else 0.29f - 0.04f * (1f - kotlin.math.abs(xn - 0.50f) * 3f).coerceIn(0f, 1f)
+                    if (kotlin.math.abs(yn - browY) < (if (isStranger) 0.035f else 0.018f) &&
+                        (xn in 0.18f..0.41f || xn in 0.59f..0.82f)
+                    ) {
+                        v -= if (isStranger) 0.32f else 0.20f
+                    }
+                    // Nose bridge & nostril flare: narrow sharp bridge vs wide bulbous nose
+                    val noseWidth = if (isStranger) 0.09f else 0.045f
+                    if (yn in 0.36f..0.63f && kotlin.math.abs(xn - 0.50f) < noseWidth) {
+                        v += if (isStranger) 0.06f else 0.16f
+                    }
+                    if (yn in 0.59f..0.66f && kotlin.math.abs(xn - 0.50f) in (noseWidth * 0.6f)..(noseWidth * 1.4f)) {
+                        v -= 0.16f
+                    }
+                    // Mouth: wide full lips vs narrower straight mouth
+                    val mouthY = if (isStranger) 0.78f else 0.74f
+                    val mouthHalfW = if (isStranger) 0.18f else 0.11f
+                    if (kotlin.math.abs(yn - mouthY) < (if (isStranger) 0.042f else 0.025f) &&
+                        kotlin.math.abs(xn - 0.50f) < mouthHalfW
+                    ) {
+                        v -= if (isStranger) 0.26f else 0.18f
+                    }
+                    // Fine facial skin/cheekbone frequency differences
+                    v += if (isStranger) {
+                        0.05f * sin(xn * 22f) * cos(yn * 18f)
+                    } else {
+                        0.05f * cos(xn * 15f) * sin(yn * 14f)
+                    }
+                }
+                val shadowBias = sideShadow * (xn - 0.5f)
+                patch[y * n + x] = (v * contrastScale + brightnessOffset + shadowBias).coerceIn(0.03f, 0.97f)
+            }
+        }
+        return patch
+    }
+
+    private fun downsampleSquare(src: FloatArray, srcSide: Int, dstSide: Int): FloatArray {
+        val dst = FloatArray(dstSide * dstSide)
+        val scale = srcSide.toFloat() / dstSide.toFloat()
+        for (dy in 0 until dstSide) {
+            val sy0 = (dy * scale).toInt().coerceIn(0, srcSide - 1)
+            val sy1 = (((dy + 1) * scale).toInt()).coerceIn(sy0 + 1, srcSide)
+            for (dx in 0 until dstSide) {
+                val sx0 = (dx * scale).toInt().coerceIn(0, srcSide - 1)
+                val sx1 = (((dx + 1) * scale).toInt()).coerceIn(sx0 + 1, srcSide)
+                var sum = 0f
+                var c = 0
+                for (sy in sy0 until sy1) {
+                    for (sx in sx0 until sx1) {
+                        sum += src[sy * srcSide + sx]
+                        c++
+                    }
+                }
+                dst[dy * dstSide + dx] = sum / c.coerceAtLeast(1)
+            }
+        }
+        return dst
+    }
+
+    @Test
+    fun `non-tflite matcher rejects realistic eye-aligned stranger while recognizing owner across lighting`() {
+        val owner48 = buildRealisticHumanFace48(isStranger = false)
+        val owner24 = downsampleSquare(owner48, 48, FaceSignatureMatcher.HOG_GRID_SIZE)
+        val owner16 = downsampleSquare(owner48, 48, FaceSignatureMatcher.GRID_SIZE)
+        val (ownerLuma, ownerEdge) = FaceSignatureMatcher.computeVectorsFromLumaGrid(owner16)
+        val ownerHog = FaceSignatureMatcher.computeHogDescriptor24x24(owner24)
+        val ownerIdentity = FaceSignatureMatcher.computeIdentityDescriptor48x48(owner48)
+        val ownerGeom = listOf(0.58f, 1.10f, 0.52f, 0.72f, 0.44f, 0.80f, 0.65f, 0.66f)
+
+        val templateWithIdentity = OwnerFaceTemplate(
+            id = "owner-identity",
+            label = "Front",
+            lumaVector = ownerLuma,
+            edgeVector = ownerEdge,
+            hogVector = ownerHog,
+            geometryVector = ownerGeom,
+            identityVector = ownerIdentity,
+            enrolledAtMillis = 1_000L,
+        )
+
+        // Same owner under dim room + side shadow + front-camera mirror -> MUST pass >= 65%
+        val ownerProbe48 = FaceSignatureMatcher.mirrorGrid(
+            buildRealisticHumanFace48(
+                isStranger = false,
+                brightnessOffset = -0.15f,
+                contrastScale = 0.78f,
+                sideShadow = 0.24f,
+            ),
+            FaceSignatureMatcher.IDENTITY_GRID_SIZE,
+        )
+        val ownerProbeOutcome = FaceSignatureMatcher.matchFeaturesAgainstTemplates(
+            probe = ProbeFaceFeatures(
+                lumaGrid16x16 = downsampleSquare(ownerProbe48, 48, FaceSignatureMatcher.GRID_SIZE),
+                hogGrid24x24 = downsampleSquare(ownerProbe48, 48, FaceSignatureMatcher.HOG_GRID_SIZE),
+                lumaGrid48x48 = ownerProbe48,
+                geometryVector = FaceSignatureMatcher.mirrorGeometryVector(ownerGeom),
+            ),
+            templates = listOf(templateWithIdentity),
+            threshold = 0.65f,
+        )
+        assertTrue(
+            "Expected owner under shadow/dim+mirror to match, got $ownerProbeOutcome",
+            ownerProbeOutcome is OwnerVerificationOutcome.OwnerMatched,
+        )
+
+        // Realistic eye-aligned Stranger in same room -> MUST be rejected strictly below 65%
+        val stranger48 = buildRealisticHumanFace48(isStranger = true)
+        val strangerGeom = listOf(0.68f, 1.24f, 0.58f, 0.92f, 0.39f, 0.90f, 0.76f, 0.75f)
+        val strangerOutcome = FaceSignatureMatcher.matchFeaturesAgainstTemplates(
+            probe = ProbeFaceFeatures(
+                lumaGrid16x16 = downsampleSquare(stranger48, 48, FaceSignatureMatcher.GRID_SIZE),
+                hogGrid24x24 = downsampleSquare(stranger48, 48, FaceSignatureMatcher.HOG_GRID_SIZE),
+                lumaGrid48x48 = stranger48,
+                geometryVector = strangerGeom,
+            ),
+            templates = listOf(templateWithIdentity),
+            threshold = 0.65f,
+        )
+        assertTrue(
+            "Expected realistic eye-aligned stranger to be rejected (<65%), got $strangerOutcome",
+            strangerOutcome is OwnerVerificationOutcome.StrangerDetected,
+        )
+        assertTrue((strangerOutcome as OwnerVerificationOutcome.StrangerDetected).bestScore < 0.65f)
+
+        // Legacy template without identityVector (pre-upgrade stored template) MUST ALSO reject realistic stranger
+        val legacyTemplate = templateWithIdentity.copy(id = "owner-legacy", identityVector = emptyList())
+        val strangerLegacyOutcome = FaceSignatureMatcher.matchFeaturesAgainstTemplates(
+            probe = ProbeFaceFeatures(
+                lumaGrid16x16 = downsampleSquare(stranger48, 48, FaceSignatureMatcher.GRID_SIZE),
+                hogGrid24x24 = downsampleSquare(stranger48, 48, FaceSignatureMatcher.HOG_GRID_SIZE),
+                geometryVector = strangerGeom,
+            ),
+            templates = listOf(legacyTemplate),
+            threshold = 0.65f,
+        )
+        assertTrue(
+            "Expected legacy non-TFLite template to reject realistic stranger (<65%), got $strangerLegacyOutcome",
+            strangerLegacyOutcome is OwnerVerificationOutcome.StrangerDetected,
+        )
+    }
 }

@@ -82,6 +82,10 @@
             </intent-filter>
         </receiver>
 
+        <receiver
+            android:name="com.padmakar.phonesehield.receiver.AlarmControlReceiver"
+            android:exported="false" />
+
         <provider
             android:name="androidx.startup.InitializationProvider"
             android:authorities="${applicationId}.androidx-startup"

@@ -121,8 +121,13 @@ class UnlockMonitoringCoordinatorTest {
 
     private class RecordingAlertNotifier : UnlockAlertNotifier {
         val alerts = mutableListOf<Pair<String, String>>()
+        val alarms = mutableListOf<String>()
         override fun notifyStrangerUnlock(title: String, body: String) {
             alerts.add(title to body)
+        }
+
+        override fun triggerStrangerAlarm(reason: String) {
+            alarms.add(reason)
         }
     }
 
@@ -800,5 +805,136 @@ class UnlockMonitoringCoordinatorTest {
         assertTrue(event.metadataNote?.contains("Strict Policy") == true)
         assertEquals(1, securityRepo.observeIntruderPhotos().first().size)
         assertEquals(1, notifier.alerts.size)
+    }
+
+    @Test
+    fun `recent failed auth with ignoreOwnerUnlocksEnabled false still triggers intruder capture and alert`() = runTest {
+        val securityRepo = FakeSecurityRepository()
+        val prefsRepo = FakePreferencesRepository().apply {
+            setUnlockPhotoMonitoringEnabled(true)
+            setIntruderCaptureConsent(true)
+            setIgnoreOwnerUnlocksEnabled(false)
+            setLastFailedAuthAtMillis(95_000L)
+        }
+        val env = FakeCaptureEnvironment(tempFolder)
+        val capturer = FakePhotoCapturer()
+        val notifier = RecordingAlertNotifier()
+        val coordinator = UnlockMonitoringCoordinator(
+            securityRepository = securityRepo,
+            preferencesRepository = prefsRepo,
+            environment = env,
+            capturer = capturer,
+            alertNotifier = notifier,
+        )
+
+        val event = coordinator.handleDeviceUnlock(timestampMillis = 100_000L, isCameraFgsEligible = true)
+        assertEquals(EventType.INTRUDER_CAPTURE, event.eventType)
+        assertEquals(EventSeverity.HIGH, event.severity)
+        assertEquals(CaptureStatus.CAPTURED, event.captureStatus)
+        assertEquals(1, notifier.alerts.size)
+        assertEquals(0L, prefsRepo.observePreferences().first().lastFailedAuthAtMillis)
+    }
+
+    @Test
+    fun `stranger unlock still alerts even when ignoreOwnerUnlocksEnabled is false if owner profile is enrolled`() = runTest {
+        val securityRepo = FakeSecurityRepository()
+        val prefsRepo = FakePreferencesRepository().apply {
+            setUnlockPhotoMonitoringEnabled(true)
+            setIntruderCaptureConsent(true)
+            setIgnoreOwnerUnlocksEnabled(false)
+            addOwnerFaceTemplate(sampleTemplate("owner-1"))
+        }
+        val env = FakeCaptureEnvironment(tempFolder)
+        val capturer = FakePhotoCapturer()
+        val verifier = FakeOwnerFaceVerifier { _, _, threshold ->
+            OwnerVerificationOutcome.StrangerDetected(bestScore = 0.32f, facesDetected = 1, thresholdUsed = threshold)
+        }
+        val notifier = RecordingAlertNotifier()
+        val coordinator = UnlockMonitoringCoordinator(
+            securityRepository = securityRepo,
+            preferencesRepository = prefsRepo,
+            environment = env,
+            capturer = capturer,
+            ownerFaceVerifier = verifier,
+            alertNotifier = notifier,
+        )
+
+        val event = coordinator.handleDeviceUnlock(timestampMillis = 100_000L, isCameraFgsEligible = true)
+        assertEquals(EventType.INTRUDER_CAPTURE, event.eventType)
+        assertEquals(EventSeverity.HIGH, event.severity)
+        assertEquals(1, notifier.alerts.size)
+        assertEquals(1, notifier.alarms.size)
+        assertTrue(notifier.alerts.first().first.contains("Stranger", ignoreCase = true))
+    }
+
+    @Test
+    fun `stranger alarm fires on StrangerDetected even when notifications are disabled, and respects autoSirenOnStrangerDetected false`() = runTest {
+        val securityRepo = FakeSecurityRepository()
+        val prefsRepo = FakePreferencesRepository().apply {
+            setUnlockPhotoMonitoringEnabled(true)
+            setIntruderCaptureConsent(true)
+            setNotificationsEnabled(false)
+            setAutoSirenOnStrangerDetected(true)
+            addOwnerFaceTemplate(sampleTemplate("owner-1"))
+        }
+        val env = FakeCaptureEnvironment(tempFolder)
+        val capturer = FakePhotoCapturer()
+        val verifier = FakeOwnerFaceVerifier { _, _, threshold ->
+            OwnerVerificationOutcome.StrangerDetected(bestScore = 0.29f, facesDetected = 1, thresholdUsed = threshold)
+        }
+        val notifier = RecordingAlertNotifier()
+        val coordinator = UnlockMonitoringCoordinator(
+            securityRepository = securityRepo,
+            preferencesRepository = prefsRepo,
+            environment = env,
+            capturer = capturer,
+            ownerFaceVerifier = verifier,
+            alertNotifier = notifier,
+        )
+
+        coordinator.handleDeviceUnlock(timestampMillis = 100_000L, isCameraFgsEligible = true)
+        assertEquals(1, notifier.alarms.size)
+        assertEquals(0, notifier.alerts.size)
+
+        prefsRepo.setAutoSirenOnStrangerDetected(false)
+        prefsRepo.setNotificationsEnabled(true)
+        coordinator.handleDeviceUnlock(timestampMillis = 200_000L, isCameraFgsEligible = true)
+        assertEquals(1, notifier.alarms.size)
+        assertEquals(1, notifier.alerts.size)
+    }
+
+    @Test
+    fun `owner matched and no clear face outcomes never trigger stranger alarm`() = runTest {
+        val securityRepo = FakeSecurityRepository()
+        val prefsRepo = FakePreferencesRepository().apply {
+            setUnlockPhotoMonitoringEnabled(true)
+            setIntruderCaptureConsent(true)
+            setAutoSirenOnStrangerDetected(true)
+            addOwnerFaceTemplate(sampleTemplate("owner-1"))
+        }
+        val env = FakeCaptureEnvironment(tempFolder)
+        val capturer = FakePhotoCapturer()
+        var currentOutcome: OwnerVerificationOutcome = OwnerVerificationOutcome.OwnerMatched(
+            bestScore = 0.88f,
+            matchedTemplateId = "owner-1",
+            thresholdUsed = 0.65f,
+        )
+        val verifier = FakeOwnerFaceVerifier { _, _, _ -> currentOutcome }
+        val notifier = RecordingAlertNotifier()
+        val coordinator = UnlockMonitoringCoordinator(
+            securityRepository = securityRepo,
+            preferencesRepository = prefsRepo,
+            environment = env,
+            capturer = capturer,
+            ownerFaceVerifier = verifier,
+            alertNotifier = notifier,
+        )
+
+        coordinator.handleDeviceUnlock(timestampMillis = 100_000L, isCameraFgsEligible = true)
+        assertEquals(0, notifier.alarms.size)
+
+        currentOutcome = OwnerVerificationOutcome.NoClearFaceDetected
+        coordinator.handleDeviceUnlock(timestampMillis = 200_000L, isCameraFgsEligible = true)
+        assertEquals(0, notifier.alarms.size)
     }
 }

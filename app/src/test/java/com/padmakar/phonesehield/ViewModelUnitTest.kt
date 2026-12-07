@@ -133,6 +133,7 @@ class ViewModelUnitTest {
         prefsRepo.setCaptureCooldownSeconds(180)
         prefsRepo.setChargerUnplugAlertEnabled(true)
         prefsRepo.setAutoSirenOnFailedAuth(true)
+        prefsRepo.setAutoSirenOnStrangerDetected(false)
         prefsRepo.setPackageTrusted("com.example.sideload", true)
         prefsRepo.setOwnerMatchThresholdPercent(80)
         prefsRepo.setMultiFacePolicy(com.padmakar.phonesehield.core.camera.MultiFacePolicy.STRICT_ALL_MUST_BE_OWNER)
@@ -148,6 +149,7 @@ class ViewModelUnitTest {
         assertEquals(180, updated.captureCooldownSeconds)
         assertEquals(true, updated.chargerUnplugAlertEnabled)
         assertEquals(true, updated.autoSirenOnFailedAuth)
+        assertEquals(false, updated.autoSirenOnStrangerDetected)
         assertEquals(setOf("com.example.sideload"), updated.trustedPackages)
         assertEquals(80, updated.ownerMatchThresholdPercent)
         assertEquals(com.padmakar.phonesehield.core.camera.MultiFacePolicy.STRICT_ALL_MUST_BE_OWNER, updated.multiFacePolicy)
@@ -165,6 +167,7 @@ class ViewModelUnitTest {
         assertEquals(30, reset.captureCooldownSeconds)
         assertEquals(false, reset.chargerUnplugAlertEnabled)
         assertEquals(false, reset.autoSirenOnFailedAuth)
+        assertEquals(true, reset.autoSirenOnStrangerDetected)
         assertEquals(emptySet<String>(), reset.trustedPackages)
         assertEquals(65, reset.ownerMatchThresholdPercent)
         assertEquals(com.padmakar.phonesehield.core.camera.MultiFacePolicy.OWNER_PRESENT_WINS, reset.multiFacePolicy)
@@ -436,5 +439,43 @@ class ViewModelUnitTest {
         assertEquals(true, dgState.hasMoreBaselines)
         assertEquals(5, dgState.copy(dataGuardFilter = DataGuardFilter.BASELINED).filteredBaselines.size)
         assertEquals(20, dgState.copy(dataGuardFilter = DataGuardFilter.LEARNING).filteredBaselines.size)
+    }
+
+    @Test
+    fun `main viewmodel tracks active stranger alarm and stops it cleanly`() = runTest {
+        val prefsRepo = FakePreferencesRepository()
+        val securityRepo = FakeSecurityRepository()
+        val activeFlow = kotlinx.coroutines.flow.MutableStateFlow(false)
+        val reasonFlow = kotlinx.coroutines.flow.MutableStateFlow<String?>(null)
+        val fakeAlarmHandle = object : com.padmakar.phonesehield.core.security.AlarmControlHandle {
+            override val isAlarmActive = activeFlow
+            override val activeReason = reasonFlow
+            override fun stopAlarm() {
+                activeFlow.value = false
+                reasonFlow.value = null
+            }
+        }
+        val mainViewModel = com.padmakar.phonesehield.ui.navigation.MainViewModel(
+            preferencesRepository = prefsRepo,
+            securityRepository = securityRepo,
+            alarmControlHandle = fakeAlarmHandle,
+        )
+
+        val job = launch { mainViewModel.shellState.collect { } }
+        advanceUntilIdle()
+        assertEquals(false, mainViewModel.shellState.value.isAlarmActive)
+
+        activeFlow.value = true
+        reasonFlow.value = "Stranger Unlock (29% ML match < 65%)"
+        advanceUntilIdle()
+        assertEquals(true, mainViewModel.shellState.value.isAlarmActive)
+        assertEquals("Stranger Unlock (29% ML match < 65%)", mainViewModel.shellState.value.alarmReason)
+
+        mainViewModel.stopActiveAlarm()
+        advanceUntilIdle()
+        assertEquals(false, mainViewModel.shellState.value.isAlarmActive)
+        assertNull(mainViewModel.shellState.value.alarmReason)
+
+        job.cancel()
     }
 }

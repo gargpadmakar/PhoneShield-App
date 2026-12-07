@@ -3,6 +3,7 @@ package com.padmakar.phonesehield.core.camera
 import android.content.Context
 import android.hardware.camera2.CameraAccessException
 import androidx.camera.core.CameraSelector
+import androidx.camera.core.ImageAnalysis
 import androidx.camera.core.ImageCapture
 import androidx.camera.core.ImageCaptureException
 import androidx.camera.lifecycle.ProcessCameraProvider
@@ -24,6 +25,7 @@ import com.padmakar.phonesehield.domain.repository.SecurityRepository
 import dagger.hilt.android.qualifiers.ApplicationContext
 import java.io.File
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicInteger
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.coroutines.resume
@@ -132,12 +134,17 @@ class CameraXUnlockPhotoCapturer @Inject constructor(
             shouldStopAfterFrame = shouldStopAfterFrame,
         )
         var retries = 0
-        while (attempt is UnlockBurstCaptureResult.Unavailable &&
-            shouldRetryTransientContention(attempt.reason) &&
+        while ((attempt is UnlockBurstCaptureResult.Unavailable || attempt is UnlockBurstCaptureResult.Failed) &&
+            shouldRetryTransientContention(
+                when (attempt) {
+                    is UnlockBurstCaptureResult.Unavailable -> attempt.reason
+                    is UnlockBurstCaptureResult.Failed -> attempt.reason
+                }
+            ) &&
             retries < MAX_TRANSIENT_RETRIES
         ) {
             retries++
-            delay(350L)
+            delay(400L)
             attempt = captureBurstAttempt(
                 createOutputFile = createOutputFile,
                 maxFrames = targetFrames,
@@ -153,7 +160,10 @@ class CameraXUnlockPhotoCapturer @Inject constructor(
         return lower.contains("already in use") ||
             lower.contains("closed") ||
             lower.contains("preempted") ||
-            lower.contains("in use")
+            lower.contains("in use") ||
+            lower.contains("timed out") ||
+            lower.contains("capture failed") ||
+            lower.contains("unavailable in current os state")
     }
 
     private suspend fun captureSingleAttempt(outputFile: File): UnlockCaptureAttemptResult {
@@ -179,6 +189,7 @@ class CameraXUnlockPhotoCapturer @Inject constructor(
     ): UnlockBurstCaptureResult {
         var cameraProvider: ProcessCameraProvider? = null
         var lifecycleOwner: ServiceCameraLifecycleOwner? = null
+        var imageAnalysis: ImageAnalysis? = null
         val capturedPaths = mutableListOf<String>()
 
         return try {
@@ -198,19 +209,48 @@ class CameraXUnlockPhotoCapturer @Inject constructor(
                 .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
                 .build()
 
+            val framesArrived = AtomicInteger(0)
+            val analysis = ImageAnalysis.Builder()
+                .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                .build()
+                .also { ia ->
+                    ia.setAnalyzer(cameraExecutor) { image ->
+                        framesArrived.incrementAndGet()
+                        image.close()
+                    }
+                }
+            imageAnalysis = analysis
+
             withContext(Dispatchers.Main.immediate) {
                 val owner = ServiceCameraLifecycleOwner().also { it.start() }
                 lifecycleOwner = owner
                 provider.unbindAll()
-                provider.bindToLifecycle(
-                    owner,
-                    CameraSelector.DEFAULT_FRONT_CAMERA,
-                    imageCapture,
-                )
+                // Bind ImageAnalysis alongside ImageCapture so Camera2 runs a repeating 3A (AE/AWB) stream
+                // and frame #0 is properly exposed instead of pitch-dark.
+                runCatching {
+                    provider.bindToLifecycle(
+                        owner,
+                        CameraSelector.DEFAULT_FRONT_CAMERA,
+                        analysis,
+                        imageCapture,
+                    )
+                }.getOrElse {
+                    provider.unbindAll()
+                    provider.bindToLifecycle(
+                        owner,
+                        CameraSelector.DEFAULT_FRONT_CAMERA,
+                        imageCapture,
+                    )
+                }
             }
 
-            // Allow Camera2/CameraX pipeline & 3A exposure convergence to settle before shutter.
-            delay(300L)
+            // Wait for Camera2 repeating 3A pipeline to deliver at least 3 frames (or max 550ms) so AE/AWB converges
+            var waited = 0L
+            while (framesArrived.get() < 3 && waited < 550L) {
+                delay(25L)
+                waited += 25L
+            }
+            delay(150L)
 
             var lastNonSuccess: UnlockCaptureAttemptResult? = null
             for (frameIdx in 0 until maxFrames) {
@@ -276,6 +316,7 @@ class CameraXUnlockPhotoCapturer @Inject constructor(
             }
         } finally {
             withContext(NonCancellable + Dispatchers.Main.immediate) {
+                runCatching { imageAnalysis?.clearAnalyzer() }
                 runCatching { cameraProvider?.unbindAll() }
                 lifecycleOwner?.stop()
             }
@@ -488,25 +529,11 @@ class UnlockMonitoringCoordinator @Inject constructor(
 
         lastCaptureAttemptMillis = timestampMillis
 
-        if (!prefs.ignoreOwnerUnlocksEnabled || ownerTemplates.isEmpty()) {
+        if (ownerTemplates.isEmpty()) {
             val outputFile = environment.createCaptureFile()
             return@withLock when (val result = capturer.captureFrontPhoto(outputFile)) {
                 is UnlockCaptureAttemptResult.Captured -> {
-                    if (!prefs.ignoreOwnerUnlocksEnabled) {
-                        saveVaultPhotoEvent(
-                            filePath = result.filePath,
-                            timestampMillis = timestampMillis,
-                            title = "Device Unlocked",
-                            description = "User completed keyguard unlock (ACTION_USER_PRESENT) and front-camera vault photo was saved.",
-                            eventType = EventType.DEVICE_UNLOCK,
-                            severity = EventSeverity.INFO,
-                            triggerReason = "Device Unlocked (Front Camera)",
-                            failedAttemptsCount = if (hasRecentFailedAuth) 1 else 0,
-                            metadataNote = "Front camera capture stored in private vault",
-                            notifyUser = false,
-                            prefs = prefs,
-                        )
-                    } else if (hasRecentFailedAuth) {
+                    if (hasRecentFailedAuth) {
                         preferencesRepository.setLastFailedAuthAtMillis(0L)
                         saveVaultPhotoEvent(
                             filePath = result.filePath,
@@ -519,6 +546,20 @@ class UnlockMonitoringCoordinator @Inject constructor(
                             failedAttemptsCount = 1,
                             metadataNote = "Captured after failed authentication attempt",
                             notifyUser = true,
+                            prefs = prefs,
+                        )
+                    } else if (!prefs.ignoreOwnerUnlocksEnabled) {
+                        saveVaultPhotoEvent(
+                            filePath = result.filePath,
+                            timestampMillis = timestampMillis,
+                            title = "Device Unlocked",
+                            description = "User completed keyguard unlock (ACTION_USER_PRESENT) and front-camera vault photo was saved.",
+                            eventType = EventType.DEVICE_UNLOCK,
+                            severity = EventSeverity.INFO,
+                            triggerReason = "Device Unlocked (Front Camera)",
+                            failedAttemptsCount = 0,
+                            metadataNote = "Front camera capture stored in private vault",
+                            notifyUser = false,
                             prefs = prefs,
                         )
                     } else {
@@ -713,13 +754,33 @@ class UnlockMonitoringCoordinator @Inject constructor(
 
             when (finalOutcome) {
                 is OwnerVerificationOutcome.OwnerMatched -> {
-                    allPaths.forEach { environment.deleteFileIfExists(it) }
                     if (hasRecentFailedAuth) {
                         preferencesRepository.setLastFailedAuthAtMillis(0L)
                     }
                     val scorePct = (finalOutcome.bestScore * 100f).toInt().coerceIn(0, 100)
                     val othersCount = finalOutcome.additionalUnknownFacesCount.coerceAtLeast(0)
-                    if (othersCount > 0) {
+                    if (!prefs.ignoreOwnerUnlocksEnabled) {
+                        val keepPath = resolvedSelectedPath ?: allPaths.first()
+                        allPaths.filterNot { it == keepPath }.forEach { environment.deleteFileIfExists(it) }
+                        saveVaultPhotoEvent(
+                            filePath = keepPath,
+                            timestampMillis = timestampMillis,
+                            title = if (hasRecentFailedAuth) {
+                                "Owner Unlock After Failed Auth"
+                            } else {
+                                "Device Unlocked (Owner Verified)"
+                            },
+                            description = "Owner face verified ($scorePct% ≥ $thresholdPercent% threshold) and photo saved because Ignore Owner Unlocks is disabled.",
+                            eventType = if (hasRecentFailedAuth) EventType.INTRUDER_CAPTURE else EventType.DEVICE_UNLOCK,
+                            severity = if (hasRecentFailedAuth) EventSeverity.HIGH else EventSeverity.INFO,
+                            triggerReason = "Unlock Capture ($scorePct% owner match)",
+                            failedAttemptsCount = if (hasRecentFailedAuth) 1 else 0,
+                            metadataNote = "ML Face Accuracy: $scorePct% (Required: $thresholdPercent% • Frames: $framesCount)",
+                            notifyUser = hasRecentFailedAuth,
+                            prefs = prefs,
+                        )
+                    } else if (othersCount > 0) {
+                        allPaths.forEach { environment.deleteFileIfExists(it) }
                         val infoNote = "additionalUnknownFacesCount=$othersCount; ownerScore=$scorePct%; threshold=$thresholdPercent%; frames=$framesCount; policy=${policy.name}"
                         recordInformationalUnlockEvent(
                             timestampMillis = timestampMillis,
@@ -730,6 +791,7 @@ class UnlockMonitoringCoordinator @Inject constructor(
                             reason = infoNote,
                         )
                     } else {
+                        allPaths.forEach { environment.deleteFileIfExists(it) }
                         recordNonCapturedUnlock(
                             timestampMillis = timestampMillis,
                             status = CaptureStatus.SKIPPED,
@@ -771,6 +833,7 @@ class UnlockMonitoringCoordinator @Inject constructor(
                         failedAttemptsCount = if (hasRecentFailedAuth) 1 else 0,
                         metadataNote = "ML Face Accuracy: $scorePct% (Required: $thresholdPercent% • Frames: $framesCount$strictSuffix)",
                         notifyUser = true,
+                        triggerAlarm = true,
                         prefs = prefs,
                     )
                 }
@@ -825,6 +888,7 @@ class UnlockMonitoringCoordinator @Inject constructor(
         failedAttemptsCount: Int,
         metadataNote: String,
         notifyUser: Boolean,
+        triggerAlarm: Boolean = false,
         prefs: com.padmakar.phonesehield.domain.model.SecurityPreferences,
     ): SecurityEvent {
         val event = SecurityEvent(
@@ -852,6 +916,9 @@ class UnlockMonitoringCoordinator @Inject constructor(
             photo = photo,
             event = event,
         )
+        if (triggerAlarm && prefs.autoSirenOnStrangerDetected) {
+            alertNotifier.triggerStrangerAlarm(reason = triggerReason)
+        }
         if (notifyUser && prefs.suspiciousAlertsEnabled && prefs.notificationsEnabled) {
             alertNotifier.notifyStrangerUnlock(
                 title = title,
@@ -903,7 +970,7 @@ class UnlockMonitoringCoordinator @Inject constructor(
 
     private suspend fun waitUntilKeyguardSettlesLocked(): Boolean {
         if (!environment.isKeyguardLocked()) return false
-        repeat(3) {
+        repeat(6) {
             delay(150L)
             if (!environment.isKeyguardLocked()) return false
         }

@@ -112,16 +112,17 @@ class PhoneShieldDeviceAdminReceiver : DeviceAdminReceiver() {
                     )
                 )
 
+                if (reachedThreshold && prefs.autoSirenOnFailedAuth) {
+                    ep.antiTheftAlarmManager().startAlarm(
+                        reason = "Failed unlock threshold ($failedCount attempts) exceeded.",
+                    )
+                }
+
                 if (reachedThreshold && prefs.suspiciousAlertsEnabled && prefs.notificationsEnabled) {
                     ep.notificationManager().postSecurityAlert(
                         title = "Suspicious Unlock Attempts ($failedCount)",
                         body = "DeviceAdminReceiver reported $failedCount failed unlock attempts. Open PhoneShield to review activity.",
-                    )
-                }
-
-                if (reachedThreshold && prefs.autoSirenOnFailedAuth) {
-                    ep.antiTheftAlarmManager().startAlarm(
-                        reason = "Failed unlock threshold ($failedCount attempts) exceeded.",
+                        includeStopAlarmAction = prefs.autoSirenOnFailedAuth,
                     )
                 }
             } finally {

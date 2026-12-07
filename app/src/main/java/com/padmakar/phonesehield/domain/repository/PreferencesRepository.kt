@@ -31,6 +31,8 @@ interface PreferencesRepository {
 
     suspend fun setAutoSirenOnFailedAuth(enabled: Boolean)
 
+    suspend fun setAutoSirenOnStrangerDetected(enabled: Boolean) {}
+
     suspend fun setChargerUnplugAlertEnabled(enabled: Boolean)
 
     suspend fun setPackageTrusted(packageName: String, trusted: Boolean)

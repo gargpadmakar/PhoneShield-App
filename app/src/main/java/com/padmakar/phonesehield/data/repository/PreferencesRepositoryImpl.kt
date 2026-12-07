@@ -47,6 +47,9 @@ class PreferencesRepositoryImpl @Inject constructor(
     override suspend fun setAutoSirenOnFailedAuth(enabled: Boolean) =
         dataSource.setAutoSirenOnFailedAuth(enabled)
 
+    override suspend fun setAutoSirenOnStrangerDetected(enabled: Boolean) =
+        dataSource.setAutoSirenOnStrangerDetected(enabled)
+
     override suspend fun setChargerUnplugAlertEnabled(enabled: Boolean) =
         dataSource.setChargerUnplugAlertEnabled(enabled)
 

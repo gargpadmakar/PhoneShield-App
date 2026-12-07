@@ -2,13 +2,17 @@ package com.padmakar.phonesehield.ui.navigation
 
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
@@ -29,9 +33,12 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Fingerprint
+import androidx.compose.material.icons.filled.NotificationsActive
+import androidx.compose.material.icons.filled.StopCircle
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -45,6 +52,7 @@ import androidx.compose.material3.NavigationRailItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
@@ -141,6 +149,7 @@ fun PhoneShieldAppRoot(
                         PhoneShieldScaffold(
                             shellState = shellState,
                             onReplayWalkthrough = { showWalkthroughReplay = true },
+                            onStopAlarm = mainViewModel::stopActiveAlarm,
                         )
                     }
 
@@ -271,6 +280,7 @@ fun PhoneShieldScaffold(
     shellState: AppShellState,
     navController: NavHostController = rememberNavController(),
     onReplayWalkthrough: () -> Unit = {},
+    onStopAlarm: () -> Unit = {},
     dashboardContent: @Composable (
         onNavigateToHistory: () -> Unit,
         onNavigateToGallery: () -> Unit,
@@ -384,38 +394,50 @@ fun PhoneShieldScaffold(
                 containerColor = MaterialTheme.colorScheme.background,
                 contentWindowInsets = WindowInsets(0, 0, 0, 0),
             topBar = {
-                PhoneShieldTopBar(
-                    title = when {
-                        isEdrDestination -> "EDR Console"
-                        isManualDestination -> "User Manual"
-                        isScreenTimeDestination -> "Screen Time Log"
-                        isPermissionAuditDestination -> "Permission Audit"
-                        activeTopLevel == TopLevelDestination.HOME -> stringResource(R.string.app_name)
-                        else -> stringResource(activeTopLevel.labelRes)
-                    },
-                    subtitle = when {
-                        isEdrDestination -> stringResource(R.string.subtitle_edr)
-                        isManualDestination -> stringResource(R.string.subtitle_user_manual)
-                        isScreenTimeDestination -> stringResource(R.string.subtitle_screen_time)
-                        isPermissionAuditDestination -> stringResource(R.string.subtitle_permission_audit)
-                        else -> stringResource(activeTopLevel.subtitleRes)
-                    },
-                    hasAlert = hasAlert,
-                    onNavigateBack = if (isSubscreen) {
-                        { navController.popBackStack() }
-                    } else {
-                        null
-                    },
-                    onOpenManual = if (!isSubscreen) {
-                        {
-                            navController.navigate(PhoneShieldRoute.UserManual) {
-                                launchSingleTop = true
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    PhoneShieldTopBar(
+                        title = when {
+                            isEdrDestination -> "EDR Console"
+                            isManualDestination -> "User Manual"
+                            isScreenTimeDestination -> "Screen Time Log"
+                            isPermissionAuditDestination -> "Permission Audit"
+                            activeTopLevel == TopLevelDestination.HOME -> stringResource(R.string.app_name)
+                            else -> stringResource(activeTopLevel.labelRes)
+                        },
+                        subtitle = when {
+                            isEdrDestination -> stringResource(R.string.subtitle_edr)
+                            isManualDestination -> stringResource(R.string.subtitle_user_manual)
+                            isScreenTimeDestination -> stringResource(R.string.subtitle_screen_time)
+                            isPermissionAuditDestination -> stringResource(R.string.subtitle_permission_audit)
+                            else -> stringResource(activeTopLevel.subtitleRes)
+                        },
+                        hasAlert = hasAlert,
+                        onNavigateBack = if (isSubscreen) {
+                            { navController.popBackStack() }
+                        } else {
+                            null
+                        },
+                        onOpenManual = if (!isSubscreen) {
+                            {
+                                navController.navigate(PhoneShieldRoute.UserManual) {
+                                    launchSingleTop = true
+                                }
                             }
-                        }
-                    } else {
-                        null
-                    },
-                )
+                        } else {
+                            null
+                        },
+                    )
+                    AnimatedVisibility(
+                        visible = shellState.isAlarmActive,
+                        enter = expandVertically() + fadeIn(),
+                        exit = shrinkVertically() + fadeOut(),
+                    ) {
+                        GlobalActiveAlarmBanner(
+                            reason = shellState.alarmReason,
+                            onStopAlarm = onStopAlarm,
+                        )
+                    }
+                }
             },
             bottomBar = {
                 if (!useNavigationRail) {
@@ -606,6 +628,81 @@ private fun ColumnWrapperForBottomBar(
     Column {
         HorizontalDivider(color = borderColor, thickness = 1.dp)
         content()
+    }
+}
+
+@Composable
+private fun GlobalActiveAlarmBanner(
+    reason: String?,
+    onStopAlarm: () -> Unit,
+) {
+    val securityColors = LocalSecurityColors.current
+    Surface(
+        color = securityColors.alertRedContainer,
+        border = BorderStroke(1.dp, securityColors.alertRed.copy(alpha = 0.65f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("global_active_alarm_banner"),
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .windowInsetsPadding(
+                    WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal)
+                )
+                .padding(horizontal = 16.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Icon(
+                imageVector = Icons.Filled.NotificationsActive,
+                contentDescription = "Intruder alarm ringing",
+                tint = securityColors.alertRed,
+                modifier = Modifier.size(24.dp),
+            )
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                Text(
+                    text = "Intruder Alarm Ringing",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = securityColors.alertRed,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Text(
+                    text = reason?.takeIf { it.isNotBlank() } ?: "Stranger unlock siren active",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+            Button(
+                onClick = onStopAlarm,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = securityColors.alertRed,
+                    contentColor = MaterialTheme.colorScheme.onError,
+                ),
+                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 8.dp),
+                modifier = Modifier
+                    .minimumInteractiveComponentSize()
+                    .testTag("global_stop_alarm_button"),
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.StopCircle,
+                    contentDescription = null,
+                    modifier = Modifier
+                        .padding(end = 6.dp)
+                        .size(18.dp),
+                )
+                Text(
+                    text = "Stop Alarm",
+                    style = MaterialTheme.typography.labelLarge,
+                )
+            }
+        }
     }
 }
 
