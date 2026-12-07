@@ -454,6 +454,7 @@ class UnlockMonitoringCoordinator @Inject constructor(
     private val capturer: UnlockPhotoCapturer,
     private val ownerFaceVerifier: OwnerFaceVerifier = NoOpOwnerFaceVerifier,
     private val alertNotifier: UnlockAlertNotifier = NoOpUnlockAlertNotifier,
+    private val faceClusteringIndexer: FaceClusteringIndexer = NoOpFaceClusteringIndexer,
 ) {
     private val captureMutex = Mutex()
     private var lastCaptureAttemptMillis: Long = 0L
@@ -1186,6 +1187,11 @@ class UnlockMonitoringCoordinator @Inject constructor(
                             photo = photo,
                             event = event,
                         )
+                        faceClusteringIndexer.scheduleIndexCapturedPhoto(
+                            photoId = photoId,
+                            filePath = photo.filePath,
+                            capturedAtMillis = photo.timestampMillis,
+                        )
                         if (reachedThreshold && prefs.autoSirenOnFailedAuth) {
                             alertNotifier.triggerStrangerAlarm(
                                 reason = "Failed unlock threshold ($failedCount attempts) exceeded.",
@@ -1315,6 +1321,11 @@ class UnlockMonitoringCoordinator @Inject constructor(
                                     photo = photo,
                                     event = event,
                                 )
+                                faceClusteringIndexer.scheduleIndexCapturedPhoto(
+                                    photoId = photoId,
+                                    filePath = photo.filePath,
+                                    capturedAtMillis = photo.timestampMillis,
+                                )
                                 return@withLock event.copy(id = eventId, relatedPhotoId = photoId)
                             }
                         }
@@ -1356,6 +1367,11 @@ class UnlockMonitoringCoordinator @Inject constructor(
                         val (photoId, eventId) = securityRepository.recordIntruderPhotoWithEvent(
                             photo = photo,
                             event = event,
+                        )
+                        faceClusteringIndexer.scheduleIndexCapturedPhoto(
+                            photoId = photoId,
+                            filePath = photo.filePath,
+                            capturedAtMillis = photo.timestampMillis,
                         )
                         if (reachedThreshold && prefs.autoSirenOnFailedAuth) {
                             alertNotifier.triggerStrangerAlarm(
@@ -1904,6 +1920,11 @@ class UnlockMonitoringCoordinator @Inject constructor(
             photo = photo,
             event = event,
         )
+        faceClusteringIndexer.scheduleIndexCapturedPhoto(
+            photoId = photoId,
+            filePath = photo.filePath,
+            capturedAtMillis = photo.timestampMillis,
+        )
         alertNotifier.triggerStrangerAlarm(reason = triggerReason)
         if (prefs.notificationsEnabled) {
             alertNotifier.notifyStrangerUnlock(title = title, body = description)
@@ -1978,6 +1999,11 @@ class UnlockMonitoringCoordinator @Inject constructor(
         val (photoId, eventId) = securityRepository.recordIntruderPhotoWithEvent(
             photo = photo,
             event = event,
+        )
+        faceClusteringIndexer.scheduleIndexCapturedPhoto(
+            photoId = photoId,
+            filePath = photo.filePath,
+            capturedAtMillis = photo.timestampMillis,
         )
         if (triggerAlarm && prefs.autoSirenOnStrangerDetected) {
             alertNotifier.triggerStrangerAlarm(reason = triggerReason)
@@ -2060,6 +2086,14 @@ class UnlockMonitoringCoordinator @Inject constructor(
 
     private object NoOpUnlockAlertNotifier : UnlockAlertNotifier {
         override fun notifyStrangerUnlock(title: String, body: String) = Unit
+    }
+
+    private object NoOpFaceClusteringIndexer : FaceClusteringIndexer {
+        override fun scheduleIndexCapturedPhoto(
+            photoId: Long,
+            filePath: String,
+            capturedAtMillis: Long,
+        ) = Unit
     }
 
     companion object {

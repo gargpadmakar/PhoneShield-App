@@ -6,17 +6,20 @@ import androidx.room.TypeConverters
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 import com.padmakar.phonesehield.data.local.dao.AppUsageRecordDao
-import com.padmakar.phonesehield.data.local.dao.MonitoringConfigurationDao
+import com.padmakar.phonesehield.data.local.dao.FaceClusteringDao
 import com.padmakar.phonesehield.data.local.dao.IntruderPhotoDao
+import com.padmakar.phonesehield.data.local.dao.MonitoringConfigurationDao
 import com.padmakar.phonesehield.data.local.dao.NetworkTelemetryDao
 import com.padmakar.phonesehield.data.local.dao.SecurityEventDao
 import com.padmakar.phonesehield.data.local.dao.SecurityReportDao
 import com.padmakar.phonesehield.data.local.entity.AppNetworkBaselineEntity
 import com.padmakar.phonesehield.data.local.entity.AppUsageRecordEntity
+import com.padmakar.phonesehield.data.local.entity.FaceEmbeddingEntity
 import com.padmakar.phonesehield.data.local.entity.IntruderPhotoEntity
 import com.padmakar.phonesehield.data.local.entity.MonitoringConfigurationEntity
 import com.padmakar.phonesehield.data.local.entity.NetworkAnomalyEntity
 import com.padmakar.phonesehield.data.local.entity.NetworkDataSampleEntity
+import com.padmakar.phonesehield.data.local.entity.RecognizedPersonEntity
 import com.padmakar.phonesehield.data.local.entity.SecurityEventEntity
 import com.padmakar.phonesehield.data.local.entity.SecurityReportEntity
 
@@ -30,8 +33,10 @@ import com.padmakar.phonesehield.data.local.entity.SecurityReportEntity
         AppNetworkBaselineEntity::class,
         NetworkDataSampleEntity::class,
         NetworkAnomalyEntity::class,
+        RecognizedPersonEntity::class,
+        FaceEmbeddingEntity::class,
     ],
-    version = 6,
+    version = 7,
     exportSchema = false,
 )
 @TypeConverters(SecurityTypeConverters::class)
@@ -42,6 +47,7 @@ abstract class PhoneShieldDatabase : RoomDatabase() {
     abstract fun monitoringConfigurationDao(): MonitoringConfigurationDao
     abstract fun securityReportDao(): SecurityReportDao
     abstract fun networkTelemetryDao(): NetworkTelemetryDao
+    abstract fun faceClusteringDao(): FaceClusteringDao
 
     companion object {
         val MIGRATION_1_2 = object : Migration(1, 2) {
@@ -307,6 +313,52 @@ abstract class PhoneShieldDatabase : RoomDatabase() {
                 db.execSQL("ALTER TABLE `network_anomalies` ADD COLUMN `observedRxBytes` INTEGER NOT NULL DEFAULT 0")
                 db.execSQL("ALTER TABLE `network_anomalies` ADD COLUMN `baselineMeanRxBytes` INTEGER NOT NULL DEFAULT 0")
                 db.execSQL("ALTER TABLE `network_anomalies` ADD COLUMN `baselineMaxRxBytes` INTEGER NOT NULL DEFAULT 0")
+            }
+        }
+
+        val MIGRATION_6_7 = object : Migration(6, 7) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `recognized_persons` (
+                        `personId` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `name` TEXT NOT NULL,
+                        `isOwner` INTEGER NOT NULL,
+                        `avatarCropPath` TEXT NOT NULL,
+                        `photoCount` INTEGER NOT NULL,
+                        `createdAt` INTEGER NOT NULL,
+                        `updatedAt` INTEGER NOT NULL
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_recognized_persons_isOwner` ON `recognized_persons` (`isOwner`)"
+                )
+
+                db.execSQL(
+                    """
+                    CREATE TABLE IF NOT EXISTS `face_embeddings` (
+                        `embeddingId` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                        `personId` INTEGER NOT NULL,
+                        `photoId` INTEGER NOT NULL,
+                        `faceBoxJson` TEXT NOT NULL,
+                        `embeddingJson` TEXT NOT NULL,
+                        `qualityScore` REAL NOT NULL,
+                        `capturedAt` INTEGER NOT NULL,
+                        FOREIGN KEY(`personId`) REFERENCES `recognized_persons`(`personId`) ON UPDATE NO ACTION ON DELETE CASCADE,
+                        FOREIGN KEY(`photoId`) REFERENCES `intruder_photos`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE
+                    )
+                    """.trimIndent()
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_face_embeddings_personId` ON `face_embeddings` (`personId`)"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_face_embeddings_photoId` ON `face_embeddings` (`photoId`)"
+                )
+                db.execSQL(
+                    "CREATE INDEX IF NOT EXISTS `index_face_embeddings_capturedAt` ON `face_embeddings` (`capturedAt`)"
+                )
             }
         }
     }

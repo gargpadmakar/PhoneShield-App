@@ -9,6 +9,9 @@ import com.padmakar.phonesehield.core.camera.OwnerFaceVerifier
 import com.padmakar.phonesehield.core.camera.UnlockMonitoringCoordinator
 import com.padmakar.phonesehield.core.security.PermissionStatusChecker
 import com.padmakar.phonesehield.core.storage.IntruderImageStorage
+import com.padmakar.phonesehield.data.local.entity.RecognizedPersonEntity
+import com.padmakar.phonesehield.data.repository.FaceClusteringRepository
+import com.padmakar.phonesehield.data.repository.PromoteOwnerResult
 import com.padmakar.phonesehield.domain.model.CameraMonitoringAvailability
 import com.padmakar.phonesehield.domain.model.CaptureStatus
 import com.padmakar.phonesehield.domain.model.DetectionMethod
@@ -26,12 +29,15 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import java.io.File
 import javax.inject.Inject
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -73,16 +79,30 @@ data class IntruderGalleryUiState(
     val ownerMatchThresholdPercent: Int = 65,
     val statusMessage: String? = null,
     val isLoading: Boolean = true,
+    val people: List<RecognizedPersonEntity> = emptyList(),
+    val selectedPersonId: Long? = null,
+    val personFilteredPhotoIds: Set<Long>? = null,
 ) {
     val unreviewedCount: Int get() = photos.count { !it.isReviewed }
+    val selectedPerson: RecognizedPersonEntity?
+        get() = selectedPersonId?.let { target -> people.firstOrNull { it.personId == target } }
     val filteredItems: List<UnlockGalleryItem>
-        get() = when (selectedFilter) {
-            GalleryRecordFilter.ALL -> unlockItems
-            GalleryRecordFilter.CAPTURED -> unlockItems.filter {
-                it.linkedPhoto != null && it.event.captureStatus == CaptureStatus.CAPTURED
+        get() {
+            val personScoped = if (selectedPersonId != null && personFilteredPhotoIds != null) {
+                unlockItems.filter { item ->
+                    item.linkedPhoto != null && item.linkedPhoto.id in personFilteredPhotoIds
+                }
+            } else {
+                unlockItems
             }
-            GalleryRecordFilter.UNAVAILABLE -> unlockItems.filter {
-                it.linkedPhoto == null || it.event.captureStatus != CaptureStatus.CAPTURED
+            return when (selectedFilter) {
+                GalleryRecordFilter.ALL -> personScoped
+                GalleryRecordFilter.CAPTURED -> personScoped.filter {
+                    it.linkedPhoto != null && it.event.captureStatus == CaptureStatus.CAPTURED
+                }
+                GalleryRecordFilter.UNAVAILABLE -> personScoped.filter {
+                    it.linkedPhoto == null || it.event.captureStatus != CaptureStatus.CAPTURED
+                }
             }
         }
     val totalFilteredCount: Int get() = filteredItems.size
@@ -90,6 +110,7 @@ data class IntruderGalleryUiState(
     val hasMore: Boolean get() = filteredItems.size > pagedItems.size
 }
 
+@OptIn(ExperimentalCoroutinesApi::class)
 @HiltViewModel
 class IntruderGalleryViewModel @Inject constructor(
     observeIntruderGallery: ObserveIntruderGalleryUseCase,
@@ -100,10 +121,12 @@ class IntruderGalleryViewModel @Inject constructor(
     private val monitoringController: MonitoringController,
     private val unlockMonitoringCoordinator: UnlockMonitoringCoordinator,
     private val ownerFaceVerifier: OwnerFaceVerifier,
+    private val faceClusteringRepository: FaceClusteringRepository,
 ) : ViewModel() {
 
     private val permissionsFlow = MutableStateFlow(permissionChecker.getSnapshot())
     private val selectedFilter = MutableStateFlow(GalleryRecordFilter.ALL)
+    private val selectedPersonIdFlow = MutableStateFlow<Long?>(null)
     private val pageLimitFlow = MutableStateFlow(PAGE_SIZE)
     private val viewingPhotoId = MutableStateFlow<Long?>(null)
     private val viewingEventId = MutableStateFlow<Long?>(null)
@@ -113,6 +136,33 @@ class IntruderGalleryViewModel @Inject constructor(
     private val isProcessingEnrollment = MutableStateFlow(false)
     private val enrollmentFeedback = MutableStateFlow<Pair<String, Boolean>?>(null)
     private val statusMessage = MutableStateFlow<String?>(null)
+
+    init {
+        viewModelScope.launch {
+            faceClusteringRepository.backfillUnindexedPhotos()
+        }
+    }
+
+    private val selectedPersonPhotoIdsFlow = selectedPersonIdFlow.flatMapLatest { personId ->
+        if (personId == null) {
+            flowOf<Set<Long>?>(null)
+        } else {
+            faceClusteringRepository.observePhotoIdsForPerson(personId)
+        }
+    }
+
+    private val clusteringDataFlow = combine(
+        faceClusteringRepository.observeAllPersons(),
+        selectedPersonIdFlow,
+        selectedPersonPhotoIdsFlow,
+    ) { people, selectedId, photoIds ->
+        val validSelectedId = selectedId?.takeIf { id -> people.any { it.personId == id } }
+        PersonClusteringData(
+            people = people,
+            selectedPersonId = validSelectedId,
+            photoIds = if (validSelectedId != null) photoIds else null,
+        )
+    }
 
     private val coreDataFlow = combine(
         observeIntruderGallery(),
@@ -143,13 +193,24 @@ class IntruderGalleryViewModel @Inject constructor(
         OverlayModalFlags(cameraOpen, ownerEnrollOpen, step, processing, enrollFeedback)
     }
 
-    val uiState: StateFlow<IntruderGalleryUiState> = combine(
-        coreDataFlow,
-        runtimeFlagsFlow,
+    private val metadataFlow = combine(
         pageLimitFlow,
         overlayModalsFlow,
         statusMessage,
-    ) { core, flags, limit, modals, message ->
+        clusteringDataFlow,
+    ) { limit, modals, message, clustering ->
+        GalleryMetaState(limit, modals, message, clustering)
+    }
+
+    val uiState: StateFlow<IntruderGalleryUiState> = combine(
+        coreDataFlow,
+        runtimeFlagsFlow,
+        metadataFlow,
+    ) { core, flags, meta ->
+        val limit = meta.pageLimit
+        val modals = meta.modals
+        val message = meta.statusMessage
+        val clustering = meta.clustering
         val photosById = core.photos.associateBy { it.id }
         val photosByEventId = core.photos.filter { it.eventId != null }.associateBy { it.eventId!! }
 
@@ -218,6 +279,9 @@ class IntruderGalleryViewModel @Inject constructor(
             ownerMatchThresholdPercent = core.prefs.ownerMatchThresholdPercent,
             statusMessage = message,
             isLoading = false,
+            people = clustering.people,
+            selectedPersonId = clustering.selectedPersonId,
+            personFilteredPhotoIds = clustering.photoIds,
         )
     }.stateIn(
         scope = viewModelScope,
@@ -246,6 +310,55 @@ class IntruderGalleryViewModel @Inject constructor(
         if (selectedFilter.value != filter) {
             selectedFilter.value = filter
             pageLimitFlow.value = PAGE_SIZE
+        }
+    }
+
+    fun selectPersonFilter(personId: Long?) {
+        val next = if (personId != null && selectedPersonIdFlow.value == personId) null else personId
+        if (selectedPersonIdFlow.value != next) {
+            selectedPersonIdFlow.value = next
+            pageLimitFlow.value = PAGE_SIZE
+        }
+    }
+
+    fun renamePerson(personId: Long, newName: String) {
+        val trimmed = newName.trim()
+        if (trimmed.isBlank()) {
+            statusMessage.value = "Person name cannot be empty."
+            return
+        }
+        viewModelScope.launch {
+            val ok = faceClusteringRepository.renamePerson(personId, trimmed)
+            if (ok) {
+                statusMessage.value = "Renamed person group to '$trimmed'."
+            }
+        }
+    }
+
+    fun mergePersons(sourcePersonId: Long, targetPersonId: Long) {
+        viewModelScope.launch {
+            val ok = faceClusteringRepository.mergePersons(sourcePersonId, targetPersonId)
+            if (ok) {
+                if (selectedPersonIdFlow.value == sourcePersonId) {
+                    selectedPersonIdFlow.value = targetPersonId
+                }
+                statusMessage.value = "Merged duplicate person groups cleanly."
+            }
+        }
+    }
+
+    fun promotePersonToOwner(personId: Long) {
+        viewModelScope.launch {
+            when (val res = faceClusteringRepository.promotePersonToOwner(personId)) {
+                is PromoteOwnerResult.Promoted -> {
+                    selectedPersonIdFlow.value = res.ownerPersonId
+                    statusMessage.value =
+                        "Promoted to Owner profile (${res.templatesAdded} template(s) synced)."
+                }
+                is PromoteOwnerResult.Failed -> {
+                    statusMessage.value = res.reason
+                }
+            }
         }
     }
 
@@ -366,7 +479,12 @@ class IntruderGalleryViewModel @Inject constructor(
                 timestampMillis = now,
                 isReviewed = false,
             )
-            securityRepository.recordIntruderPhotoWithEvent(photo = photo, event = event)
+            val (photoId, _) = securityRepository.recordIntruderPhotoWithEvent(photo = photo, event = event)
+            faceClusteringRepository.scheduleIndexCapturedPhoto(
+                photoId = photoId,
+                filePath = filePath,
+                capturedAtMillis = now,
+            )
             showCameraCapture.value = false
             statusMessage.value = "Front-camera photo saved securely to app-private vault."
         }
@@ -405,6 +523,7 @@ class IntruderGalleryViewModel @Inject constructor(
             withContext(Dispatchers.IO) {
                 imageStorage.deleteFileAtPath(path)
             }
+            faceClusteringRepository.syncPersonCountsAndPruneOrphans()
             if (viewingPhotoId.value == photoId) {
                 viewingPhotoId.value = null
             }
@@ -419,6 +538,8 @@ class IntruderGalleryViewModel @Inject constructor(
                 imageStorage.deleteFilesAtPaths(paths)
                 imageStorage.clearAllStoredImages()
             }
+            faceClusteringRepository.clearAllClusters()
+            selectedPersonIdFlow.value = null
             viewingPhotoId.value = null
             statusMessage.value = "All intruder images deleted from app-private vault."
         }
@@ -535,10 +656,12 @@ class IntruderGalleryViewModel @Inject constructor(
             when (result) {
                 is OwnerFaceExtractionResult.Success -> {
                     preferencesRepository.addOwnerFaceTemplate(result.template)
+                    faceClusteringRepository.promotePhotoClusterToOwnerBeforeDismiss(photo.id)
                     val path = securityRepository.deleteIntruderPhoto(photo.id)
                     withContext(Dispatchers.IO) {
                         imageStorage.deleteFileAtPath(path)
                     }
+                    faceClusteringRepository.syncPersonCountsAndPruneOrphans()
                     if (viewingPhotoId.value == photo.id) {
                         viewingPhotoId.value = null
                     }
@@ -593,6 +716,19 @@ class IntruderGalleryViewModel @Inject constructor(
         val step: OwnerEnrollmentStep,
         val isProcessing: Boolean,
         val enrollFeedback: Pair<String, Boolean>?,
+    )
+
+    private data class PersonClusteringData(
+        val people: List<RecognizedPersonEntity>,
+        val selectedPersonId: Long?,
+        val photoIds: Set<Long>?,
+    )
+
+    private data class GalleryMetaState(
+        val pageLimit: Int,
+        val modals: OverlayModalFlags,
+        val statusMessage: String?,
+        val clustering: PersonClusteringData,
     )
 
     companion object {

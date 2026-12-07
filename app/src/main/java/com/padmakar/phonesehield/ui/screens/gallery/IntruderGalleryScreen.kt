@@ -5,6 +5,8 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -24,22 +26,30 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.lazy.items as lazyRowItems
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.MergeType
 import androidx.compose.material.icons.filled.CameraAlt
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DeleteSweep
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.ErrorOutline
 import androidx.compose.material.icons.filled.Face
+import androidx.compose.material.icons.filled.Groups
 import androidx.compose.material.icons.filled.NoPhotography
+import androidx.compose.material.icons.filled.Person
+import androidx.compose.material.icons.filled.VerifiedUser
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -51,6 +61,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -69,6 +80,8 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.fragment.app.FragmentActivity
@@ -80,6 +93,7 @@ import com.example.R
 import com.padmakar.phonesehield.core.camera.OwnerEnrollmentStep
 import com.padmakar.phonesehield.core.security.BiometricLockHelper
 import com.padmakar.phonesehield.core.security.PermissionStatusChecker
+import com.padmakar.phonesehield.data.local.entity.RecognizedPersonEntity
 import com.padmakar.phonesehield.domain.model.CameraMonitoringAvailability
 import com.padmakar.phonesehield.domain.model.CaptureStatus
 import com.padmakar.phonesehield.domain.model.IntruderPhoto
@@ -106,6 +120,8 @@ fun IntruderGalleryScreen(
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val securityColors = LocalSecurityColors.current
     var showDeleteAllDialog by remember { mutableStateOf(false) }
+    var renamingPerson by remember { mutableStateOf<RecognizedPersonEntity?>(null) }
+    var mergingSourcePerson by remember { mutableStateOf<RecognizedPersonEntity?>(null) }
 
     LifecycleResumeEffect(Unit) {
         viewModel.refreshPermissions()
@@ -130,6 +146,30 @@ fun IntruderGalleryScreen(
                 showDeleteAllDialog = false
             },
             onDismiss = { showDeleteAllDialog = false },
+        )
+    }
+
+    renamingPerson?.let { person ->
+        RenamePersonDialog(
+            person = person,
+            onConfirm = { newName ->
+                viewModel.renamePerson(person.personId, newName)
+                renamingPerson = null
+            },
+            onDismiss = { renamingPerson = null },
+        )
+    }
+
+    mergingSourcePerson?.let { source ->
+        val candidates = uiState.people.filter { it.personId != source.personId }
+        MergePersonDialog(
+            sourcePerson = source,
+            candidates = candidates,
+            onConfirmMerge = { target ->
+                viewModel.mergePersons(source.personId, target.personId)
+                mergingSourcePerson = null
+            },
+            onDismiss = { mergingSourcePerson = null },
         )
     }
 
@@ -551,6 +591,17 @@ fun IntruderGalleryScreen(
                                     Text("Delete All Photos", color = securityColors.alertRed)
                                 }
                             }
+                        }
+
+                        if (uiState.people.isNotEmpty()) {
+                            PeopleFilterStrip(
+                                people = uiState.people,
+                                selectedPerson = uiState.selectedPerson,
+                                onSelectPerson = viewModel::selectPersonFilter,
+                                onRenamePerson = { renamingPerson = it },
+                                onMergePerson = { mergingSourcePerson = it },
+                                onPromoteToOwner = { viewModel.promotePersonToOwner(it.personId) },
+                            )
                         }
 
                         FlowRow(
@@ -1096,4 +1147,439 @@ private fun PhotoViewerMetadata(
     ) {
         Text("This Was Me (Add to Owner Profile)")
     }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun PeopleFilterStrip(
+    people: List<RecognizedPersonEntity>,
+    selectedPerson: RecognizedPersonEntity?,
+    onSelectPerson: (Long?) -> Unit,
+    onRenamePerson: (RecognizedPersonEntity) -> Unit,
+    onMergePerson: (RecognizedPersonEntity) -> Unit,
+    onPromoteToOwner: (RecognizedPersonEntity) -> Unit,
+) {
+    val securityColors = LocalSecurityColors.current
+    Surface(
+        shape = MaterialTheme.shapes.medium,
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        border = BorderStroke(1.dp, securityColors.cardBorder),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("people_filter_strip"),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Groups,
+                        contentDescription = "Recognized People",
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(18.dp),
+                    )
+                    Text(
+                        text = "People (${people.size})",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                }
+                Text(
+                    text = if (selectedPerson != null) "Filtered: ${selectedPerson.name}" else "Tap a face to group",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+
+            LazyRow(
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                contentPadding = PaddingValues(horizontal = 2.dp),
+            ) {
+                item(key = "person_all") {
+                    val isSelected = selectedPerson == null
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                        modifier = Modifier
+                            .width(68.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable { onSelectPerson(null) }
+                            .padding(vertical = 4.dp)
+                            .testTag("person_filter_all"),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(54.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    if (isSelected) MaterialTheme.colorScheme.primaryContainer
+                                    else MaterialTheme.colorScheme.surfaceContainerHigh
+                                )
+                                .border(
+                                    width = if (isSelected) 2.5.dp else 1.dp,
+                                    color = if (isSelected) MaterialTheme.colorScheme.primary else securityColors.cardBorder,
+                                    shape = CircleShape,
+                                ),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Groups,
+                                contentDescription = "All People",
+                                tint = if (isSelected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(24.dp),
+                            )
+                        }
+                        Text(
+                            text = "All",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                            color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            textAlign = TextAlign.Center,
+                        )
+                    }
+                }
+
+                lazyRowItems(
+                    items = people,
+                    key = { it.personId },
+                ) { person ->
+                    val isSelected = selectedPerson?.personId == person.personId
+                    val avatarFile = remember(person.avatarCropPath) {
+                        person.avatarCropPath.takeIf { it.isNotBlank() }?.let(::File)
+                    }
+                    val ringColor = when {
+                        isSelected -> MaterialTheme.colorScheme.primary
+                        person.isOwner -> securityColors.statusGreen
+                        else -> securityColors.cardBorder
+                    }
+                    Column(
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                        modifier = Modifier
+                            .width(74.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .clickable { onSelectPerson(person.personId) }
+                            .padding(vertical = 4.dp)
+                            .testTag("person_avatar_chip_${person.personId}"),
+                    ) {
+                        Box(modifier = Modifier.size(56.dp)) {
+                            Box(
+                                modifier = Modifier
+                                    .size(54.dp)
+                                    .align(Alignment.Center)
+                                    .clip(CircleShape)
+                                    .background(MaterialTheme.colorScheme.surfaceContainerHigh)
+                                    .border(
+                                        width = if (isSelected || person.isOwner) 2.5.dp else 1.dp,
+                                        color = ringColor,
+                                        shape = CircleShape,
+                                    ),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                if (avatarFile?.exists() == true) {
+                                    AsyncImage(
+                                        model = avatarFile,
+                                        contentDescription = person.name,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.fillMaxSize(),
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = Icons.Filled.Person,
+                                        contentDescription = person.name,
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(26.dp),
+                                    )
+                                }
+                            }
+                            if (person.isOwner) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(18.dp)
+                                        .align(Alignment.TopEnd)
+                                        .clip(CircleShape)
+                                        .background(securityColors.statusGreen),
+                                    contentAlignment = Alignment.Center,
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.VerifiedUser,
+                                        contentDescription = "Owner",
+                                        tint = MaterialTheme.colorScheme.surface,
+                                        modifier = Modifier.size(11.dp),
+                                    )
+                                }
+                            }
+                            Surface(
+                                shape = CircleShape,
+                                color = MaterialTheme.colorScheme.secondaryContainer,
+                                modifier = Modifier.align(Alignment.BottomEnd),
+                            ) {
+                                Text(
+                                    text = person.photoCount.toString(),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer,
+                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                                )
+                            }
+                        }
+                        Text(
+                            text = person.name,
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                            color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            textAlign = TextAlign.Center,
+                        )
+                    }
+                }
+            }
+
+            selectedPerson?.let { person ->
+                HorizontalDivider(color = securityColors.cardBorder)
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("selected_person_actions_bar"),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = person.name,
+                                style = MaterialTheme.typography.titleSmall,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                            Text(
+                                text = "${person.photoCount} photo(s)" + if (person.isOwner) " • Verified Owner Cluster" else " • Unverified Cluster",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (person.isOwner) securityColors.statusGreen else MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                        TextButton(
+                            onClick = { onSelectPerson(null) },
+                            modifier = Modifier.testTag("person_clear_filter_button"),
+                        ) {
+                            Text("Show All")
+                        }
+                    }
+
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        OutlinedButton(
+                            onClick = { onRenamePerson(person) },
+                            modifier = Modifier.testTag("person_rename_button"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Edit,
+                                contentDescription = "Rename person",
+                                modifier = Modifier
+                                    .padding(end = 4.dp)
+                                    .size(16.dp),
+                            )
+                            Text("Rename")
+                        }
+                        if (people.size > 1) {
+                            OutlinedButton(
+                                onClick = { onMergePerson(person) },
+                                modifier = Modifier.testTag("person_merge_button"),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.MergeType,
+                                    contentDescription = "Merge duplicate person",
+                                    modifier = Modifier
+                                        .padding(end = 4.dp)
+                                        .size(16.dp),
+                                )
+                                Text("Merge")
+                            }
+                        }
+                        if (!person.isOwner) {
+                            OutlinedButton(
+                                onClick = { onPromoteToOwner(person) },
+                                modifier = Modifier.testTag("person_promote_owner_button"),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.VerifiedUser,
+                                    contentDescription = "Set as Owner",
+                                    modifier = Modifier
+                                        .padding(end = 4.dp)
+                                        .size(16.dp),
+                                )
+                                Text("Set as Owner")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun RenamePersonDialog(
+    person: RecognizedPersonEntity,
+    onConfirm: (String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    var nameInput by remember(person.personId) { mutableStateOf(person.name) }
+    val trimmed = nameInput.trim()
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Rename Person Group") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = "Assign a memorable label for this face cluster (e.g., Roommate, Brother, Courier).",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                OutlinedTextField(
+                    value = nameInput,
+                    onValueChange = { nameInput = it.take(40) },
+                    singleLine = true,
+                    label = { Text("Person Name") },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("rename_person_input"),
+                )
+            }
+        },
+        confirmButton = {
+            Button(
+                enabled = trimmed.isNotEmpty(),
+                onClick = { onConfirm(trimmed) },
+                modifier = Modifier.testTag("rename_person_confirm"),
+            ) {
+                Text("Save")
+            }
+        },
+        dismissButton = {
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.testTag("rename_person_cancel"),
+            ) {
+                Text("Cancel")
+            }
+        },
+    )
+}
+
+@Composable
+private fun MergePersonDialog(
+    sourcePerson: RecognizedPersonEntity,
+    candidates: List<RecognizedPersonEntity>,
+    onConfirmMerge: (RecognizedPersonEntity) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Merge \"${sourcePerson.name}\" Into...") },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 320.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Text(
+                    text = "Select the target person group to combine ${sourcePerson.photoCount} photo(s) with:",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                candidates.forEach { target ->
+                    val targetAvatar = remember(target.avatarCropPath) {
+                        target.avatarCropPath.takeIf { it.isNotBlank() }?.let(::File)
+                    }
+                    Surface(
+                        onClick = { onConfirmMerge(target) },
+                        shape = MaterialTheme.shapes.medium,
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 56.dp)
+                            .testTag("merge_target_person_${target.personId}"),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .size(40.dp)
+                                    .clip(CircleShape)
+                                    .background(MaterialTheme.colorScheme.surfaceContainerHigh),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                if (targetAvatar?.exists() == true) {
+                                    AsyncImage(
+                                        model = targetAvatar,
+                                        contentDescription = target.name,
+                                        contentScale = ContentScale.Crop,
+                                        modifier = Modifier.fillMaxSize(),
+                                    )
+                                } else {
+                                    Icon(
+                                        imageVector = Icons.Filled.Person,
+                                        contentDescription = target.name,
+                                        modifier = Modifier.size(20.dp),
+                                    )
+                                }
+                            }
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = target.name,
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Text(
+                                    text = "${target.photoCount} photo(s)" + if (target.isOwner) " • Owner" else "",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        confirmButton = {},
+        dismissButton = {
+            TextButton(
+                onClick = onDismiss,
+                modifier = Modifier.testTag("merge_person_cancel"),
+            ) {
+                Text("Cancel")
+            }
+        },
+    )
 }

@@ -14,6 +14,7 @@ import java.nio.channels.FileChannel
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.math.sqrt
+import org.tensorflow.lite.DataType
 import org.tensorflow.lite.Interpreter
 
 data class DeepFaceEmbeddingPair(
@@ -24,13 +25,17 @@ data class DeepFaceEmbeddingPair(
 )
 
 /**
- * Optional on-device TensorFlow Lite face embedding extractor (e.g. `mobile_face_net.tflite` or
- * `facenet.tflite` placed in `app/src/main/assets/`). Extracts L2-normalized 128D/192D+ embeddings
- * for both the upright aligned face crop and its horizontally mirrored twin, releasing all
- * intermediate native/Bitmap buffers immediately.
+ * On-device TensorFlow Lite face embedding extractor (loads `mobile_face_net.tflite` or
+ * `facenet.tflite` from `app/src/main/assets/`).
  *
- * When no `.tflite` model asset is bundled, [extractEmbeddingPair] returns `null` so the verifier
- * automatically runs the CLAHE + affine eye-aligned HOG + landmark geometry ensemble.
+ * Exact contract matching `ml_training/train_and_export_tflite.py`:
+ * - Input : `[1, 112, 112, 3]` FLOAT32 RGB normalized to `[-1.0f, 1.0f]` (also handles UINT8 quantized models)
+ * - Output: `[1, 128]` FLOAT32 L2-normalized embedding vector
+ *
+ * Extracts embeddings for both the eye-aligned upright face crop and its horizontally mirrored twin,
+ * releasing all intermediate bitmaps immediately. When no `.tflite` asset is bundled,
+ * [extractEmbeddingPair] returns `null` so [AndroidOwnerFaceRecognizer] uses the pure-Kotlin
+ * CLAHE/HOG/DoG/CS-LBP ensemble seamlessly.
  */
 @Singleton
 class TfliteFaceEmbedder @Inject constructor(
@@ -44,18 +49,30 @@ class TfliteFaceEmbedder @Inject constructor(
     private var inputWidth: Int = DEFAULT_INPUT_SIZE
     private var inputHeight: Int = DEFAULT_INPUT_SIZE
     private var outputDim: Int = DEFAULT_EMBEDDING_DIM
+    private var inputDataType: DataType = DataType.FLOAT32
+    private var outputDataType: DataType = DataType.FLOAT32
+    private var inputQuantScale: Float = 1f / 128f
+    private var inputQuantZeroPoint: Int = 128
+    private var outputQuantScale: Float = 1f
+    private var outputQuantZeroPoint: Int = 0
     private var pixelBuffer: IntArray = IntArray(DEFAULT_INPUT_SIZE * DEFAULT_INPUT_SIZE)
     private var inputBuffer: ByteBuffer? = null
-    private var outputBuffer: Array<FloatArray>? = null
+    private var floatOutputBuffer: Array<FloatArray>? = null
+    private var byteOutputBuffer: Array<ByteArray>? = null
 
     fun isModelAvailable(): Boolean {
         ensureLoaded()
-        return interpreter != null
+        return synchronized(lock) { interpreter != null }
     }
 
     fun activeModelAssetName(): String {
         ensureLoaded()
-        return loadedAssetName
+        return synchronized(lock) { loadedAssetName }
+    }
+
+    fun embeddingDimension(): Int {
+        ensureLoaded()
+        return synchronized(lock) { outputDim }
     }
 
     fun extractEmbedding(alignedBitmap: Bitmap): List<Float>? =
@@ -66,13 +83,20 @@ class TfliteFaceEmbedder @Inject constructor(
         val activeInterpreter = synchronized(lock) { interpreter } ?: return null
 
         return synchronized(lock) {
+            var argbSource: Bitmap? = null
             var resizedDirect: Bitmap? = null
             var mirroredBitmap: Bitmap? = null
             try {
-                resizedDirect = if (alignedBitmap.width == inputWidth && alignedBitmap.height == inputHeight) {
+                argbSource = if (alignedBitmap.config == Bitmap.Config.ARGB_8888) {
                     alignedBitmap
                 } else {
-                    Bitmap.createScaledBitmap(alignedBitmap, inputWidth, inputHeight, true)
+                    alignedBitmap.copy(Bitmap.Config.ARGB_8888, false) ?: return@synchronized null
+                }
+
+                resizedDirect = if (argbSource.width == inputWidth && argbSource.height == inputHeight) {
+                    argbSource
+                } else {
+                    Bitmap.createScaledBitmap(argbSource, inputWidth, inputHeight, true)
                 }
 
                 val flipMatrix = Matrix().apply {
@@ -99,11 +123,14 @@ class TfliteFaceEmbedder @Inject constructor(
             } catch (_: Throwable) {
                 null
             } finally {
-                if (mirroredBitmap != null && mirroredBitmap !== resizedDirect && mirroredBitmap !== alignedBitmap) {
+                if (mirroredBitmap != null && mirroredBitmap !== resizedDirect && mirroredBitmap !== argbSource && mirroredBitmap !== alignedBitmap) {
                     mirroredBitmap.recycle()
                 }
-                if (resizedDirect != null && resizedDirect !== alignedBitmap) {
+                if (resizedDirect != null && resizedDirect !== argbSource && resizedDirect !== alignedBitmap) {
                     resizedDirect.recycle()
+                }
+                if (argbSource != null && argbSource !== alignedBitmap) {
+                    argbSource.recycle()
                 }
             }
         }
@@ -114,7 +141,6 @@ class TfliteFaceEmbedder @Inject constructor(
         bitmap: Bitmap,
     ): List<Float>? {
         val inBuf = inputBuffer ?: return null
-        val outBuf = outputBuffer ?: return null
         val totalPixels = inputWidth * inputHeight
         if (pixelBuffer.size != totalPixels) {
             pixelBuffer = IntArray(totalPixels)
@@ -122,18 +148,54 @@ class TfliteFaceEmbedder @Inject constructor(
         bitmap.getPixels(pixelBuffer, 0, inputWidth, 0, 0, inputWidth, inputHeight)
 
         inBuf.rewind()
-        for (i in 0 until totalPixels) {
-            val px = pixelBuffer[i]
-            inBuf.putFloat((Color.red(px) - 127.5f) / 128.0f)
-            inBuf.putFloat((Color.green(px) - 127.5f) / 128.0f)
-            inBuf.putFloat((Color.blue(px) - 127.5f) / 128.0f)
+        if (inputDataType == DataType.UINT8) {
+            val useIdentityByte = inputQuantScale <= 0f || (inputQuantZeroPoint == 0 && inputQuantScale == 1f)
+            for (i in 0 until totalPixels) {
+                val px = pixelBuffer[i]
+                val r = Color.red(px)
+                val g = Color.green(px)
+                val b = Color.blue(px)
+                if (useIdentityByte) {
+                    inBuf.put(r.toByte())
+                    inBuf.put(g.toByte())
+                    inBuf.put(b.toByte())
+                } else {
+                    val rf = (r - 127.5f) / 128.0f
+                    val gf = (g - 127.5f) / 128.0f
+                    val bf = (b - 127.5f) / 128.0f
+                    inBuf.put(((rf / inputQuantScale) + inputQuantZeroPoint).toInt().coerceIn(0, 255).toByte())
+                    inBuf.put(((gf / inputQuantScale) + inputQuantZeroPoint).toInt().coerceIn(0, 255).toByte())
+                    inBuf.put(((bf / inputQuantScale) + inputQuantZeroPoint).toInt().coerceIn(0, 255).toByte())
+                }
+            }
+        } else {
+            // Standard FLOAT32 [-1.0, 1.0] RGB normalization matching train_and_export_tflite.py
+            for (i in 0 until totalPixels) {
+                val px = pixelBuffer[i]
+                inBuf.putFloat((Color.red(px) - 127.5f) / 128.0f)
+                inBuf.putFloat((Color.green(px) - 127.5f) / 128.0f)
+                inBuf.putFloat((Color.blue(px) - 127.5f) / 128.0f)
+            }
         }
         inBuf.rewind()
 
-        val row = outBuf[0]
-        row.fill(0f)
-        activeInterpreter.run(inBuf, outBuf)
-        return l2Normalize(row)
+        val rawEmbedding = if (outputDataType == DataType.UINT8) {
+            val byteOut = byteOutputBuffer ?: return null
+            byteOut[0].fill(0)
+            activeInterpreter.run(inBuf, byteOut)
+            val row = byteOut[0]
+            FloatArray(outputDim) { idx ->
+                val unsigned = row[idx].toInt() and 0xFF
+                (unsigned - outputQuantZeroPoint) * outputQuantScale
+            }
+        } else {
+            val outBuf = floatOutputBuffer ?: return null
+            val row = outBuf[0]
+            row.fill(0f)
+            activeInterpreter.run(inBuf, outBuf)
+            row
+        }
+        return l2Normalize(rawEmbedding)
     }
 
     private fun ensureLoaded() {
@@ -149,8 +211,10 @@ class TfliteFaceEmbedder @Inject constructor(
                     setNumThreads(2)
                 }
                 val created = runCatching { Interpreter(mapped, options) }.getOrNull() ?: continue
-                val inShape = runCatching { created.getInputTensor(0).shape() }.getOrNull()
-                val outShape = runCatching { created.getOutputTensor(0).shape() }.getOrNull()
+                val inTensor = runCatching { created.getInputTensor(0) }.getOrNull()
+                val outTensor = runCatching { created.getOutputTensor(0) }.getOrNull()
+                val inShape = inTensor?.shape()
+                val outShape = outTensor?.shape()
                 if (inShape == null || inShape.size != 4 || inShape[3] != 3 || outShape == null || outShape.size < 2) {
                     runCatching { created.close() }
                     continue
@@ -158,15 +222,30 @@ class TfliteFaceEmbedder @Inject constructor(
                 val h = inShape[1].coerceIn(48, 256)
                 val w = inShape[2].coerceIn(48, 256)
                 val dim = outShape.last().coerceIn(32, 1024)
+                val inType = inTensor.dataType()
+                val outType = outTensor.dataType()
+                val bytesPerChannel = if (inType == DataType.UINT8) 1 else 4
 
                 interpreter = created
                 loadedAssetName = assetPath
                 inputHeight = h
                 inputWidth = w
                 outputDim = dim
+                inputDataType = inType
+                outputDataType = outType
+                runCatching {
+                    val inQuant = inTensor.quantizationParams()
+                    inputQuantScale = inQuant.scale
+                    inputQuantZeroPoint = inQuant.zeroPoint
+                    val outQuant = outTensor.quantizationParams()
+                    outputQuantScale = if (outQuant.scale > 0f) outQuant.scale else 1f
+                    outputQuantZeroPoint = outQuant.zeroPoint
+                }
                 pixelBuffer = IntArray(w * h)
-                inputBuffer = ByteBuffer.allocateDirect(4 * h * w * 3).order(ByteOrder.nativeOrder())
-                outputBuffer = Array(1) { FloatArray(dim) }
+                inputBuffer = ByteBuffer.allocateDirect(bytesPerChannel * h * w * 3)
+                    .order(ByteOrder.nativeOrder())
+                floatOutputBuffer = if (outType == DataType.UINT8) null else Array(1) { FloatArray(dim) }
+                byteOutputBuffer = if (outType == DataType.UINT8) Array(1) { ByteArray(dim) } else null
                 return
             }
         }
@@ -188,13 +267,14 @@ class TfliteFaceEmbedder @Inject constructor(
             runCatching { interpreter?.close() }
             interpreter = null
             inputBuffer = null
-            outputBuffer = null
+            floatOutputBuffer = null
+            byteOutputBuffer = null
         }
     }
 
     companion object {
-        private const val DEFAULT_INPUT_SIZE = 112
-        private const val DEFAULT_EMBEDDING_DIM = 128
+        const val DEFAULT_INPUT_SIZE = 112
+        const val DEFAULT_EMBEDDING_DIM = 128
 
         val CANDIDATE_ASSET_PATHS = listOf(
             "mobile_face_net.tflite",

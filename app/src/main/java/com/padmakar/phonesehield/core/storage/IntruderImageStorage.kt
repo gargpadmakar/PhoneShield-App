@@ -16,9 +16,19 @@ class IntruderImageStorage @Inject constructor(
             if (!exists()) mkdirs()
         }
 
+    private val faceAvatarsDir: File
+        get() = File(context.filesDir, "face_avatars").apply {
+            if (!exists()) mkdirs()
+        }
+
     fun createCaptureFile(): File {
         val filename = "intruder_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(8)}.jpg"
         return File(vaultDir, filename)
+    }
+
+    fun createFaceAvatarFile(): File {
+        val filename = "avatar_${System.currentTimeMillis()}_${UUID.randomUUID().toString().take(8)}.jpg"
+        return File(faceAvatarsDir, filename)
     }
 
     fun deleteFileAtPath(path: String?): Boolean {
@@ -36,6 +46,15 @@ class IntruderImageStorage @Inject constructor(
     fun clearAllStoredImages() {
         runCatching {
             vaultDir.listFiles()?.forEach { file ->
+                if (file.isFile) file.delete()
+            }
+        }
+        clearAllFaceAvatars()
+    }
+
+    fun clearAllFaceAvatars() {
+        runCatching {
+            faceAvatarsDir.listFiles()?.forEach { file ->
                 if (file.isFile) file.delete()
             }
         }

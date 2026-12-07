@@ -4,12 +4,14 @@ import com.padmakar.phonesehield.core.camera.AndroidOwnerFaceRecognizer
 import com.padmakar.phonesehield.core.camera.AndroidUnlockAlertNotifier
 import com.padmakar.phonesehield.core.camera.AndroidUnlockCaptureEnvironment
 import com.padmakar.phonesehield.core.camera.CameraXUnlockPhotoCapturer
+import com.padmakar.phonesehield.core.camera.FaceClusteringIndexer
 import com.padmakar.phonesehield.core.camera.OwnerFaceVerifier
 import com.padmakar.phonesehield.core.camera.UnlockAlertNotifier
 import com.padmakar.phonesehield.core.camera.UnlockCaptureEnvironment
 import com.padmakar.phonesehield.core.camera.UnlockPhotoCapturer
 import com.padmakar.phonesehield.core.security.AlarmControlHandle
 import com.padmakar.phonesehield.core.security.AntiTheftAlarmManager
+import com.padmakar.phonesehield.data.repository.FaceClusteringRepository
 import com.padmakar.phonesehield.data.repository.PreferencesRepositoryImpl
 import com.padmakar.phonesehield.data.repository.SecurityRepositoryImpl
 import com.padmakar.phonesehield.domain.repository.PreferencesRepository
@@ -65,4 +67,10 @@ abstract class RepositoryModule {
     abstract fun bindAlarmControlHandle(
         impl: AntiTheftAlarmManager,
     ): AlarmControlHandle
+
+    @Binds
+    @Singleton
+    abstract fun bindFaceClusteringIndexer(
+        impl: FaceClusteringRepository,
+    ): FaceClusteringIndexer
 }

@@ -4,6 +4,7 @@ import android.content.Context
 import androidx.room.Room
 import com.padmakar.phonesehield.data.local.PhoneShieldDatabase
 import com.padmakar.phonesehield.data.local.dao.AppUsageRecordDao
+import com.padmakar.phonesehield.data.local.dao.FaceClusteringDao
 import com.padmakar.phonesehield.data.local.dao.IntruderPhotoDao
 import com.padmakar.phonesehield.data.local.dao.MonitoringConfigurationDao
 import com.padmakar.phonesehield.data.local.dao.NetworkTelemetryDao
@@ -35,6 +36,7 @@ object DatabaseModule {
             PhoneShieldDatabase.MIGRATION_3_4,
             PhoneShieldDatabase.MIGRATION_4_5,
             PhoneShieldDatabase.MIGRATION_5_6,
+            PhoneShieldDatabase.MIGRATION_6_7,
         )
         .build()
 
@@ -61,4 +63,8 @@ object DatabaseModule {
     @Provides
     fun provideNetworkTelemetryDao(database: PhoneShieldDatabase): NetworkTelemetryDao =
         database.networkTelemetryDao()
+
+    @Provides
+    fun provideFaceClusteringDao(database: PhoneShieldDatabase): FaceClusteringDao =
+        database.faceClusteringDao()
 }

@@ -851,4 +851,59 @@ class FaceSignatureMatcherTest {
         )
         assertTrue(vaultMultiRejected is FaceEnrollmentQualityResult.Rejected)
     }
+
+    @Test
+    fun `tflite cosine calibration, centroid averaging, 128D folding, and pure deep prioritization work accurately`() {
+        // Calibration mapping: raw cosine 0.25 -> 0.50, 0.37 -> 0.65, 0.57 -> 0.90
+        assertEquals(0.50f, FaceSignatureMatcher.calibrateTfliteCosineScore(0.25f), 0.001f)
+        assertEquals(0.65f, FaceSignatureMatcher.calibrateTfliteCosineScore(0.37f), 0.001f)
+        assertEquals(0.90f, FaceSignatureMatcher.calibrateTfliteCosineScore(0.57f), 0.001f)
+
+        // Centroid averaging produces a unit-length L2 vector
+        val vecA = normalizeEmbedding(FloatArray(128) { idx -> if (idx == 0) 1f else 0f })
+        val vecB = normalizeEmbedding(FloatArray(128) { idx -> if (idx == 1) 1f else 0f })
+        val centroid = FaceSignatureMatcher.averageAndNormalizeEmbeddings(listOf(vecA, vecB))
+        assertEquals(128, centroid.size)
+        val norm = sqrt(centroid.fold(0f) { acc, v -> acc + v * v })
+        assertEquals(1.0f, norm, 0.001f)
+        assertTrue(FaceSignatureMatcher.cosineSimilaritySigned(centroid, vecA) > 0.70f)
+
+        // Fallback 128D folding preserves unit norm and separates distinct identities
+        val owner48 = buildRealisticHumanFace48(isStranger = false)
+        val stranger48 = buildRealisticHumanFace48(isStranger = true)
+        val ownerFolded = FaceSignatureMatcher.foldIdentityTo128D(
+            identity512 = FaceSignatureMatcher.computeIdentityDescriptor48x48(owner48),
+        )
+        val strangerFolded = FaceSignatureMatcher.foldIdentityTo128D(
+            identity512 = FaceSignatureMatcher.computeIdentityDescriptor48x48(stranger48),
+        )
+        assertEquals(FaceSignatureMatcher.TFLITE_EMBEDDING_DIMENSION, ownerFolded.size)
+        assertTrue(
+            FaceSignatureMatcher.cosineSimilaritySigned(ownerFolded, ownerFolded) >
+                FaceSignatureMatcher.cosineSimilaritySigned(ownerFolded, strangerFolded)
+        )
+
+        // Pure TFLite prioritization: identical deep embeddings score ~1.0 even when structural luma vectors differ
+        val enrolled = buildSyntheticFaceGrid()
+        val (ownerLuma, ownerEdge) = FaceSignatureMatcher.computeVectorsFromLumaGrid(enrolled)
+        val (strangerLuma, strangerEdge) = FaceSignatureMatcher.computeVectorsFromLumaGrid(buildDifferentPersonGrid())
+        val template = OwnerFaceTemplate(
+            id = "deep-priority",
+            label = "Front",
+            lumaVector = ownerLuma,
+            edgeVector = ownerEdge,
+            deepEmbedding = vecA,
+            detectorEngine = OwnerFaceTemplate.ENGINE_TFLITE_ML_KIT,
+            enrolledAtMillis = 1_000L,
+        )
+        val deepScore = FaceSignatureMatcher.scoreTemplateEnsemble(
+            probeLuma = strangerLuma,
+            probeEdge = strangerEdge,
+            probeHog = emptyList(),
+            probeGeometry = emptyList(),
+            template = template,
+            probeDeep = vecA,
+        )
+        assertEquals(1.0f, deepScore, 0.001f)
+    }
 }

@@ -18,6 +18,7 @@ import com.google.mlkit.vision.face.FaceLandmark
 import com.padmakar.phonesehield.core.notification.PhoneShieldNotificationManager
 import com.padmakar.phonesehield.core.security.AntiTheftAlarmManager
 import java.io.File
+import java.io.FileOutputStream
 import java.util.UUID
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -390,6 +391,259 @@ class AndroidOwnerFaceRecognizer @Inject constructor(
         }
     }
 
+    override suspend fun extractAllFaceEmbeddings(
+        filePath: String,
+    ): List<ExtractedFaceEmbedding> = withContext(Dispatchers.Default) {
+        val oriented = decodeOrientedArgbBitmap(filePath) ?: return@withContext emptyList()
+        try {
+            extractAllFaceEmbeddings(oriented)
+        } finally {
+            oriented.recycle()
+        }
+    }
+
+    suspend fun extractAllFaceEmbeddings(
+        bitmap: Bitmap,
+    ): List<ExtractedFaceEmbedding> = withContext(Dispatchers.Default) {
+        if (bitmap.width < 24 || bitmap.height < 24) return@withContext emptyList()
+        val nowMillis = System.currentTimeMillis()
+        val mlFaces = detectMlKitFaces(bitmap)
+        if (mlFaces != null) {
+            if (mlFaces.isEmpty()) return@withContext emptyList()
+            val results = ArrayList<ExtractedFaceEmbedding>(mlFaces.size)
+            for (face in mlFaces) {
+                val box = face.boundingBox
+                val features = extractMlKitProbeFeatures(bitmap, face) ?: continue
+                val clarityGrid = features.hogGrid24x24 ?: features.lumaGrid16x16
+                val claritySide = if (features.hogGrid24x24 != null) {
+                    FaceSignatureMatcher.HOG_GRID_SIZE
+                } else {
+                    FaceSignatureMatcher.GRID_SIZE
+                }
+                val isClear = FaceSignatureMatcher.isClearVerificationFace(
+                    faceBoxWidthPx = box.width(),
+                    frameWidthPx = bitmap.width,
+                    yawDegrees = face.headEulerAngleY,
+                    rollDegrees = face.headEulerAngleZ,
+                    lumaGrid = clarityGrid,
+                    gridSide = claritySide,
+                )
+                if (!isClear) continue
+
+                val (lumaVector, edgeVector) = FaceSignatureMatcher.computeVectorsFromLumaGrid(features.lumaGrid16x16)
+                val hogVector = features.hogGrid24x24
+                    ?.let { FaceSignatureMatcher.computeHogDescriptor24x24(it) }
+                    .orEmpty()
+                val identityVector = features.lumaGrid48x48
+                    ?.let { FaceSignatureMatcher.computeIdentityDescriptor48x48(it) }
+                    .orEmpty()
+
+                val isTflite = features.deepEmbedding.isNotEmpty()
+                val embedding128 = if (isTflite) {
+                    features.deepEmbedding
+                } else {
+                    FaceSignatureMatcher.foldIdentityTo128D(
+                        identity512 = identityVector,
+                        hog144 = hogVector,
+                        luma256 = lumaVector,
+                    )
+                }
+                val mirrored128 = if (isTflite) {
+                    features.mirroredDeepEmbedding.ifEmpty { embedding128 }
+                } else {
+                    val mirrored48 = features.lumaGrid48x48?.let {
+                        FaceSignatureMatcher.computeIdentityDescriptor48x48(
+                            FaceSignatureMatcher.mirrorGrid(it, FaceSignatureMatcher.IDENTITY_GRID_SIZE)
+                        )
+                    }.orEmpty()
+                    val mirroredHog = features.hogGrid24x24?.let {
+                        FaceSignatureMatcher.computeHogDescriptor24x24(
+                            FaceSignatureMatcher.mirrorGrid(it, FaceSignatureMatcher.HOG_GRID_SIZE)
+                        )
+                    }.orEmpty()
+                    val (mirroredLuma, _) = FaceSignatureMatcher.computeVectorsFromLumaGrid(
+                        FaceSignatureMatcher.mirror16x16(features.lumaGrid16x16)
+                    )
+                    FaceSignatureMatcher.foldIdentityTo128D(
+                        identity512 = mirrored48,
+                        hog144 = mirroredHog,
+                        luma256 = mirroredLuma,
+                    )
+                }
+
+                val (meanLuma, contrastLuma) = FaceSignatureMatcher.computeIlluminationStats(clarityGrid)
+                val sharpness = FaceSignatureMatcher.computeGradientSharpness(clarityGrid, claritySide)
+                val widthRatio = (box.width().toFloat() / bitmap.width.toFloat()).coerceIn(0f, 1f)
+                val poseScore = (1f - (abs(face.headEulerAngleY) / 55f) * 0.6f - (abs(face.headEulerAngleZ) / 50f) * 0.4f)
+                    .coerceIn(0f, 1f)
+                val eyeScore = listOfNotNull(face.leftEyeOpenProbability, face.rightEyeOpenProbability)
+                    .filter { it >= 0f }
+                    .average()
+                    .takeIf { !it.isNaN() }
+                    ?.toFloat()
+                    ?: 0.85f
+                val clarityScore = ((contrastLuma / 0.16f).coerceIn(0f, 1f) * 0.5f +
+                    (sharpness / 0.06f).coerceIn(0f, 1f) * 0.5f)
+                val qualityScore = (
+                    widthRatio.coerceIn(0.15f, 0.65f) * 0.30f +
+                        poseScore * 0.30f +
+                        eyeScore * 0.20f +
+                        clarityScore * 0.20f
+                    ).coerceIn(0f, 1f)
+
+                val boundedBox = FaceBoundingBox(
+                    left = box.left.coerceIn(0, bitmap.width),
+                    top = box.top.coerceIn(0, bitmap.height),
+                    right = box.right.coerceIn(0, bitmap.width),
+                    bottom = box.bottom.coerceIn(0, bitmap.height),
+                )
+                val template = OwnerFaceTemplate(
+                    id = UUID.randomUUID().toString(),
+                    label = "Cluster Verified",
+                    lumaVector = lumaVector,
+                    edgeVector = edgeVector,
+                    hogVector = hogVector,
+                    geometryVector = features.geometryVector,
+                    deepEmbedding = if (isTflite) features.deepEmbedding else emptyList(),
+                    identityVector = identityVector,
+                    detectorEngine = features.detectorEngine,
+                    enrolledAtMillis = nowMillis,
+                    qualityMetadata = FaceQualityMetadata(
+                        angleStepKey = "",
+                        angleGuideTitle = "Auto-Clustered",
+                        faceWidthRatio = widthRatio,
+                        yawDegrees = face.headEulerAngleY,
+                        rollDegrees = face.headEulerAngleZ,
+                        leftEyeOpenProb = face.leftEyeOpenProbability?.takeIf { it >= 0f } ?: 1f,
+                        rightEyeOpenProb = face.rightEyeOpenProbability?.takeIf { it >= 0f } ?: 1f,
+                        illuminationMean = meanLuma,
+                        illuminationContrast = contrastLuma,
+                    ),
+                )
+
+                results += ExtractedFaceEmbedding(
+                    boundingBox = boundedBox,
+                    embedding = embedding128,
+                    mirroredEmbedding = mirrored128,
+                    qualityScore = qualityScore,
+                    isTfliteEmbedding = isTflite,
+                    detectorEngine = features.detectorEngine,
+                    candidateTemplate = template,
+                )
+            }
+            return@withContext results
+        }
+
+        // Legacy fallback if ML Kit runtime is unavailable
+        val fallbackList = extractLegacyFallbackProbes(bitmap)
+        fallbackList.mapNotNull { candidate ->
+            val clarityGrid = candidate.features.hogGrid24x24 ?: candidate.features.lumaGrid16x16
+            val claritySide = if (candidate.features.hogGrid24x24 != null) {
+                FaceSignatureMatcher.HOG_GRID_SIZE
+            } else {
+                FaceSignatureMatcher.GRID_SIZE
+            }
+            val clear = FaceSignatureMatcher.isClearVerificationFace(
+                faceBoxWidthPx = candidate.faceWidthPx,
+                frameWidthPx = bitmap.width,
+                yawDegrees = 0f,
+                rollDegrees = 0f,
+                lumaGrid = clarityGrid,
+                gridSide = claritySide,
+            )
+            if (!clear) return@mapNotNull null
+
+            val (lumaVector, edgeVector) = FaceSignatureMatcher.computeVectorsFromLumaGrid(candidate.features.lumaGrid16x16)
+            val hogVector = candidate.features.hogGrid24x24
+                ?.let { FaceSignatureMatcher.computeHogDescriptor24x24(it) }
+                .orEmpty()
+            val identityVector = candidate.features.lumaGrid48x48
+                ?.let { FaceSignatureMatcher.computeIdentityDescriptor48x48(it) }
+                .orEmpty()
+            val isTflite = candidate.features.deepEmbedding.isNotEmpty()
+            val emb = if (isTflite) {
+                candidate.features.deepEmbedding
+            } else {
+                FaceSignatureMatcher.foldIdentityTo128D(identityVector, hogVector, lumaVector)
+            }
+            val mirroredEmb = if (isTflite) {
+                candidate.features.mirroredDeepEmbedding.ifEmpty { emb }
+            } else {
+                emb
+            }
+            val (meanLuma, contrastLuma) = FaceSignatureMatcher.computeIlluminationStats(clarityGrid)
+            val template = OwnerFaceTemplate(
+                id = UUID.randomUUID().toString(),
+                label = "Cluster Verified",
+                lumaVector = lumaVector,
+                edgeVector = edgeVector,
+                hogVector = hogVector,
+                geometryVector = emptyList(),
+                deepEmbedding = if (isTflite) emb else emptyList(),
+                identityVector = identityVector,
+                detectorEngine = candidate.features.detectorEngine,
+                enrolledAtMillis = nowMillis,
+                qualityMetadata = FaceQualityMetadata(
+                    faceWidthRatio = candidate.widthRatio,
+                    illuminationMean = meanLuma,
+                    illuminationContrast = contrastLuma,
+                ),
+            )
+            ExtractedFaceEmbedding(
+                boundingBox = candidate.boundingBox,
+                embedding = emb,
+                mirroredEmbedding = mirroredEmb,
+                qualityScore = candidate.widthRatio.coerceIn(0.2f, 0.9f),
+                isTfliteEmbedding = isTflite,
+                detectorEngine = candidate.features.detectorEngine,
+                candidateTemplate = template,
+            )
+        }
+    }
+
+    override suspend fun cropFaceAvatarToFile(
+        filePath: String,
+        boundingBox: FaceBoundingBox,
+        outputPath: String,
+    ): Boolean = withContext(Dispatchers.IO) {
+        val oriented = decodeOrientedArgbBitmap(filePath) ?: return@withContext false
+        var cropped: Bitmap? = null
+        var scaled: Bitmap? = null
+        try {
+            val boxW = boundingBox.width.coerceAtLeast(16)
+            val boxH = boundingBox.height.coerceAtLeast(16)
+            val centerX = (boundingBox.left + boundingBox.right) / 2f
+            val centerY = (boundingBox.top + boundingBox.bottom) / 2f
+            val side = (maxOf(boxW, boxH) * 1.45f).roundToInt()
+                .coerceAtMost(minOf(oriented.width, oriented.height))
+                .coerceAtLeast(24)
+            val half = side / 2
+            val left = (centerX.roundToInt() - half).coerceIn(0, (oriented.width - side).coerceAtLeast(0))
+            val top = (centerY.roundToInt() - half).coerceIn(0, (oriented.height - side).coerceAtLeast(0))
+            val cropW = side.coerceAtMost(oriented.width - left).coerceAtLeast(8)
+            val cropH = side.coerceAtMost(oriented.height - top).coerceAtLeast(8)
+
+            cropped = Bitmap.createBitmap(oriented, left, top, cropW, cropH)
+            scaled = if (cropW == AVATAR_OUTPUT_SIZE && cropH == AVATAR_OUTPUT_SIZE) {
+                cropped
+            } else {
+                Bitmap.createScaledBitmap(cropped, AVATAR_OUTPUT_SIZE, AVATAR_OUTPUT_SIZE, true)
+            }
+            val outFile = File(outputPath)
+            outFile.parentFile?.mkdirs()
+            FileOutputStream(outFile).use { fos ->
+                scaled.compress(Bitmap.CompressFormat.JPEG, 88, fos)
+            }
+            outFile.exists() && outFile.length() > 0L
+        } catch (_: Throwable) {
+            false
+        } finally {
+            if (scaled != null && scaled !== cropped && scaled !== oriented) scaled.recycle()
+            if (cropped != null && cropped !== oriented) cropped.recycle()
+            oriented.recycle()
+        }
+    }
+
     private suspend fun detectMlKitFaces(bitmap: Bitmap): List<Face>? = runCatching {
         val image = InputImage.fromBitmap(bitmap, 0)
         suspendCancellableCoroutine<List<Face>?> { continuation ->
@@ -753,6 +1007,7 @@ class AndroidOwnerFaceRecognizer @Inject constructor(
         val features: ProbeFaceFeatures,
         val faceWidthPx: Int,
         val widthRatio: Float,
+        val boundingBox: FaceBoundingBox,
     )
 
     private fun extractLegacyFallbackProbes(argbBitmap: Bitmap): List<LegacyFallbackProbe> {
@@ -810,6 +1065,7 @@ class AndroidOwnerFaceRecognizer @Inject constructor(
                         features = features,
                         faceWidthPx = boxW,
                         widthRatio = boxW.toFloat() / rgb565.width.toFloat(),
+                        boundingBox = FaceBoundingBox(left = left, top = top, right = right, bottom = bottom),
                     )
                 } finally {
                     if (scaledCrop !== cropped) scaledCrop.recycle()
@@ -901,6 +1157,7 @@ class AndroidOwnerFaceRecognizer @Inject constructor(
 
     private companion object {
         const val ALIGNED_CROP_SIZE = 112
+        const val AVATAR_OUTPUT_SIZE = 160
         const val TARGET_LEFT_EYE_X = ALIGNED_CROP_SIZE * 0.30f
         const val TARGET_RIGHT_EYE_X = ALIGNED_CROP_SIZE * 0.70f
         const val TARGET_EYE_Y = ALIGNED_CROP_SIZE * 0.36f

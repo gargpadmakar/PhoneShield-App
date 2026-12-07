@@ -254,6 +254,35 @@ sealed interface OwnerFaceExtractionResult {
     data class Error(val reason: String) : OwnerFaceExtractionResult
 }
 
+@Serializable
+data class FaceBoundingBox(
+    val left: Int,
+    val top: Int,
+    val right: Int,
+    val bottom: Int,
+) {
+    val width: Int get() = (right - left).coerceAtLeast(0)
+    val height: Int get() = (bottom - top).coerceAtLeast(0)
+}
+
+data class ExtractedFaceEmbedding(
+    val boundingBox: FaceBoundingBox,
+    val embedding: List<Float>,
+    val mirroredEmbedding: List<Float> = embedding,
+    val qualityScore: Float,
+    val isTfliteEmbedding: Boolean,
+    val detectorEngine: String,
+    val candidateTemplate: OwnerFaceTemplate? = null,
+)
+
+interface FaceClusteringIndexer {
+    fun scheduleIndexCapturedPhoto(
+        photoId: Long,
+        filePath: String,
+        capturedAtMillis: Long,
+    )
+}
+
 interface OwnerFaceVerifier {
     suspend fun verifyCapturedPhoto(
         filePath: String,
@@ -270,6 +299,16 @@ interface OwnerFaceVerifier {
         stepTitle: String = "",
         allowRelaxedQuality: Boolean = false,
     ): OwnerFaceExtractionResult
+
+    suspend fun extractAllFaceEmbeddings(
+        filePath: String,
+    ): List<ExtractedFaceEmbedding> = emptyList()
+
+    suspend fun cropFaceAvatarToFile(
+        filePath: String,
+        boundingBox: FaceBoundingBox,
+        outputPath: String,
+    ): Boolean = false
 }
 
 interface UnlockAlertNotifier {
@@ -293,6 +332,8 @@ object FaceSignatureMatcher {
 
     const val GEOMETRY_VECTOR_LENGTH = 8
     const val MIN_DEEP_EMBEDDING_LENGTH = 64
+    const val TFLITE_EMBEDDING_DIMENSION = 128
+    const val DEFAULT_CLUSTER_COSINE_THRESHOLD = 0.72f
 
     const val IDENTITY_GRID_SIZE = 48
     const val IDENTITY_PATCH_LENGTH = IDENTITY_GRID_SIZE * IDENTITY_GRID_SIZE
@@ -315,6 +356,14 @@ object FaceSignatureMatcher {
     const val MIN_CLEAR_FACE_LUMA = 0.045f
     const val MAX_CLEAR_FACE_LUMA = 0.955f
     const val NEAR_DUPLICATE_SIMILARITY_THRESHOLD = 0.965f
+
+    /**
+     * Maps raw L2-normalized TFLite face cosine similarity to [0f..1f] confidence aligned with
+     * Settings' `ownerMatchThresholdPercent` slider (50%–90%, default 65%).
+     * Raw cos 0.25 -> 50%, 0.37 -> 65%, 0.45 -> 75%, 0.57 -> 90%.
+     */
+    fun calibrateTfliteCosineScore(rawCosine: Float): Float =
+        ((rawCosine + 0.15f) / 0.80f).coerceIn(0f, 1f)
 
     private val ovalWeights16x16: FloatArray by lazy {
         FloatArray(VECTOR_LENGTH) { idx ->
@@ -873,7 +922,7 @@ object FaceSignatureMatcher {
             template.deepEmbedding.size == probeDeep.size
         val deepScore = if (hasDeep) {
             val rawCos = cosineSimilaritySigned(probeDeep, template.deepEmbedding)
-            ((rawCos + 0.15f) / 0.80f).coerceIn(0f, 1f)
+            calibrateTfliteCosineScore(rawCos)
         } else {
             null
         }
@@ -947,18 +996,9 @@ object FaceSignatureMatcher {
             0f
         }
 
-        val score = if (deepScore != null) {
-            val hasStructuralSignal = hasClassicVectors &&
-                template.lumaVector.any { abs(it) > 1e-4f } &&
-                probeLuma.any { abs(it) > 1e-4f }
-            if (hasStructuralSignal) {
-                (0.85f * deepScore) + (0.15f * structuralScore)
-            } else {
-                deepScore
-            }
-        } else {
-            structuralScore
-        }
+        // Prioritize the TFLite deep embedding whenever mobile_face_net.tflite is available on both
+        // template and probe; keep the pure-Kotlin structural ensemble strictly as fallback.
+        val score = deepScore ?: structuralScore
         return score.coerceIn(0f, 1f)
     }
 
@@ -1231,10 +1271,69 @@ object FaceSignatureMatcher {
         return centered
     }
 
+    fun l2NormalizeList(values: List<Float>): List<Float> {
+        if (values.isEmpty()) return emptyList()
+        var sq = 0f
+        for (v in values) sq += v * v
+        val norm = sqrt(sq)
+        if (norm < 1e-6f) return List(values.size) { 0f }
+        return List(values.size) { i -> values[i] / norm }
+    }
+
+    fun averageAndNormalizeEmbeddings(vectors: List<List<Float>>): List<Float> {
+        val valid = vectors.filter { it.isNotEmpty() }
+        if (valid.isEmpty()) return emptyList()
+        val dim = valid.first().size
+        val accum = FloatArray(dim)
+        var count = 0
+        for (vec in valid) {
+            if (vec.size != dim) continue
+            for (i in 0 until dim) {
+                accum[i] += vec[i]
+            }
+            count++
+        }
+        if (count == 0) return emptyList()
+        for (i in 0 until dim) accum[i] /= count.toFloat()
+        return l2NormalizeList(accum.toList())
+    }
+
+    /**
+     * Deterministic fallback 128-D L2-normalized embedding built from 512-D DoG/CS-LBP identity
+     * descriptor (plus optional 144-D HOG / 256-D luma) when `mobile_face_net.tflite` is not bundled.
+     */
+    fun foldIdentityTo128D(
+        identity512: List<Float>,
+        hog144: List<Float> = emptyList(),
+        luma256: List<Float> = emptyList(),
+    ): List<Float> {
+        val out = FloatArray(TFLITE_EMBEDDING_DIMENSION)
+        if (identity512.size == IDENTITY_VECTOR_LENGTH) {
+            // Fold 256-D DoG (4:1 -> 64) + 256-D CS-LBP (4:1 -> 64) with slight HOG emphasis
+            for (i in 0 until 64) {
+                val dogSlice = (identity512[i * 4] + identity512[i * 4 + 1] + identity512[i * 4 + 2] + identity512[i * 4 + 3]) * 0.25f
+                val lbpBase = DOG_VECTOR_LENGTH + i * 4
+                val lbpSlice = (identity512[lbpBase] + identity512[lbpBase + 1] + identity512[lbpBase + 2] + identity512[lbpBase + 3]) * 0.25f
+                out[i] = dogSlice
+                out[64 + i] = lbpSlice * 0.85f
+            }
+        } else if (luma256.size == VECTOR_LENGTH) {
+            for (i in 0 until TFLITE_EMBEDDING_DIMENSION) {
+                out[i] = (luma256[i * 2] + luma256[i * 2 + 1]) * 0.5f
+            }
+        }
+        if (hog144.size == HOG_VECTOR_LENGTH) {
+            for (i in hog144.indices) {
+                out[i % TFLITE_EMBEDDING_DIMENSION] += hog144[i] * 0.35f
+            }
+        }
+        return l2NormalizeList(out.toList())
+    }
+
     private fun cosineSimilarity(a: List<Float>, b: List<Float>): Float =
         cosineSimilaritySigned(a, b).coerceIn(0f, 1f)
 
-    private fun cosineSimilaritySigned(a: List<Float>, b: List<Float>): Float {
+    fun cosineSimilaritySigned(a: List<Float>, b: List<Float>): Float {
         if (a.size != b.size || a.isEmpty()) return 0f
         var dot = 0f
         var magA = 0f

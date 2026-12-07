@@ -308,6 +308,69 @@ class PhoneShieldRobolectricSuiteTest {
     }
 
     @Test
+    fun `migration 6 to 7 creates recognized_persons and face_embeddings with cascade delete`() = runTest {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val dbName = "migration_test_v6_v7.db"
+        context.deleteDatabase(dbName)
+
+        val helper = FrameworkSQLiteOpenHelperFactory().create(
+            SupportSQLiteOpenHelper.Configuration.builder(context)
+                .name(dbName)
+                .callback(object : SupportSQLiteOpenHelper.Callback(6) {
+                    override fun onCreate(db: SupportSQLiteDatabase) {
+                        db.execSQL(
+                            """
+                            CREATE TABLE IF NOT EXISTS `intruder_photos` (
+                                `id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL,
+                                `eventId` INTEGER,
+                                `filePath` TEXT NOT NULL,
+                                `triggerReason` TEXT NOT NULL,
+                                `failedAttemptsCount` INTEGER NOT NULL,
+                                `capturedWithConsent` INTEGER NOT NULL,
+                                `timestampMillis` INTEGER NOT NULL,
+                                `isReviewed` INTEGER NOT NULL
+                            )
+                            """.trimIndent()
+                        )
+                        db.execSQL(
+                            "INSERT INTO `intruder_photos` VALUES (1, NULL, '/private/p1.jpg', 'Unlock', 0, 1, 5000, 0)"
+                        )
+                    }
+
+                    override fun onUpgrade(db: SupportSQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+                })
+                .build()
+        )
+
+        val v6Db = helper.writableDatabase
+        PhoneShieldDatabase.MIGRATION_6_7.migrate(v6Db)
+        v6Db.execSQL("PRAGMA foreign_keys=ON")
+        v6Db.execSQL(
+            "INSERT INTO `recognized_persons` VALUES (10, 'Person #1', 0, '/private/avatar1.jpg', 1, 5000, 5000)"
+        )
+        v6Db.execSQL(
+            "INSERT INTO `face_embeddings` VALUES (100, 10, 1, '{}', '[1.0,0.0]', 0.9, 5000)"
+        )
+        // Deleting the photo cascades cleanly to face_embeddings
+        v6Db.execSQL("DELETE FROM `intruder_photos` WHERE `id` = 1")
+        val cTables = v6Db.query(
+            "SELECT name FROM sqlite_master WHERE type='table' AND name IN ('recognized_persons', 'face_embeddings')"
+        )
+        val cEmb = v6Db.query("SELECT COUNT(*) FROM `face_embeddings` WHERE `personId` = 10")
+        try {
+            assertEquals(2, cTables.count)
+            assertTrue(cEmb.moveToFirst())
+            assertEquals(0, cEmb.getInt(0))
+        } finally {
+            cTables.close()
+            cEmb.close()
+            v6Db.close()
+            helper.close()
+            context.deleteDatabase(dbName)
+        }
+    }
+
+    @Test
     fun `permission checker defaults to denied in fresh robolectric sandbox`() {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val appOpsManager = context.getSystemService(Context.APP_OPS_SERVICE) as AppOpsManager

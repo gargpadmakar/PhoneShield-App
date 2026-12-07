@@ -3,6 +3,7 @@ package com.padmakar.phonesehield.data.repository
 import androidx.room.withTransaction
 import com.padmakar.phonesehield.data.local.PhoneShieldDatabase
 import com.padmakar.phonesehield.data.local.dao.AppUsageRecordDao
+import com.padmakar.phonesehield.data.local.dao.FaceClusteringDao
 import com.padmakar.phonesehield.data.local.dao.IntruderPhotoDao
 import com.padmakar.phonesehield.data.local.dao.MonitoringConfigurationDao
 import com.padmakar.phonesehield.data.local.dao.NetworkTelemetryDao
@@ -42,6 +43,7 @@ class SecurityRepositoryImpl @Inject constructor(
     private val monitoringConfigurationDao: MonitoringConfigurationDao,
     private val securityReportDao: SecurityReportDao,
     private val networkTelemetryDao: NetworkTelemetryDao,
+    private val faceClusteringDao: FaceClusteringDao,
 ) : SecurityRepository {
 
     override fun observeSecuritySummary(): Flow<SecuritySummary> {
@@ -292,6 +294,8 @@ class SecurityRepositoryImpl @Inject constructor(
         securityEventDao.clearAllPhotoReferences(
             reason = "All intruder vault photos deleted by user.",
         )
+        faceClusteringDao.clearAllEmbeddings()
+        faceClusteringDao.clearAllPersons()
         intruderPhotoDao.clearAllPhotos()
         paths
     }
@@ -431,6 +435,8 @@ class SecurityRepositoryImpl @Inject constructor(
         networkTelemetryDao.clearAllBaselines()
         networkTelemetryDao.clearAllSamples()
         networkTelemetryDao.clearAllAnomalies()
+        faceClusteringDao.clearAllEmbeddings()
+        faceClusteringDao.clearAllPersons()
         paths
     }
 
