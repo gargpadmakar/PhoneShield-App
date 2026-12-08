@@ -1,5 +1,18 @@
 package com.padmakar.phonesehield.ui.navigation
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.os.SystemClock
+import android.view.ViewGroup
+import androidx.camera.core.CameraSelector
+import androidx.camera.core.ExperimentalGetImage
+import androidx.camera.core.ImageAnalysis
+import androidx.camera.core.ImageCapture
+import androidx.camera.core.ImageCaptureException
+import androidx.camera.core.ImageProxy
+import androidx.camera.core.Preview
+import androidx.camera.lifecycle.ProcessCameraProvider
+import androidx.camera.view.PreviewView
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.expandVertically
@@ -30,8 +43,10 @@ import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Face
 import androidx.compose.material.icons.filled.Fingerprint
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.StopCircle
@@ -55,16 +70,29 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import com.google.mlkit.vision.common.InputImage
+import com.google.mlkit.vision.face.FaceDetection
+import com.google.mlkit.vision.face.FaceDetectorOptions
+import com.padmakar.phonesehield.core.camera.OwnerVerificationOutcome
 import com.padmakar.phonesehield.ui.components.FullScreenOverlayState
 import com.padmakar.phonesehield.ui.components.LocalFullScreenOverlay
 import com.padmakar.phonesehield.ui.components.PhoneShieldSplashOverlay
@@ -104,17 +132,32 @@ fun PhoneShieldAppRoot(
     mainViewModel: MainViewModel = hiltViewModel(),
 ) {
     val shellState by mainViewModel.shellState.collectAsStateWithLifecycle()
+    val lifecycleOwner = LocalLifecycleOwner.current
     var showSplash by rememberSaveable { mutableStateOf(true) }
     var showWalkthroughReplay by rememberSaveable { mutableStateOf(false) }
     var firstLaunchCompletedLocally by rememberSaveable { mutableStateOf(false) }
+
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_STOP) {
+                mainViewModel.onAppBackgroundedIfLocked()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+        }
+    }
 
     PhoneShieldTheme(
         themeMode = shellState.preferences.themeMode,
         highContrastAlerts = shellState.preferences.highContrastAlerts,
     ) {
-        val biometricLocked = !shellState.isBiometricUnlocked && shellState.preferences.biometricLockEnabled
+        val ownerFaceLocked = !shellState.isOwnerFaceUnlocked && shellState.preferences.ownerFaceTemplates.isNotEmpty()
+        val biometricLocked = !ownerFaceLocked && !shellState.isBiometricUnlocked && shellState.preferences.biometricLockEnabled
         val hasCompletedFirstLaunch = shellState.preferences.hasCompletedWalkthrough || firstLaunchCompletedLocally
         val showFirstLaunchWalkthrough = shellState.isPreferencesLoaded &&
+            !ownerFaceLocked &&
             !biometricLocked &&
             !hasCompletedFirstLaunch
 
@@ -126,6 +169,21 @@ fun PhoneShieldAppRoot(
                             .fillMaxSize()
                             .background(NavyAbyss),
                     )
+                }
+
+                ownerFaceLocked -> {
+                    if (!showSplash) {
+                        OwnerFaceAppLockScreen(
+                            createCaptureFile = mainViewModel::createAppLockCaptureFile,
+                            onVerifyCapturedFile = mainViewModel::verifyOwnerFaceForAppUnlock,
+                        )
+                    } else {
+                        Box(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .background(NavyAbyss),
+                        )
+                    }
                 }
 
                 biometricLocked -> {
@@ -273,6 +331,252 @@ private fun BiometricLockGateScreen(
             }
         }
     }
+}
+
+@Composable
+private fun OwnerFaceAppLockScreen(
+    createCaptureFile: () -> java.io.File,
+    onVerifyCapturedFile: (String, (OwnerVerificationOutcome) -> Unit) -> Unit,
+) {
+    val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    val securityColors = LocalSecurityColors.current
+    val hasCameraPermission = remember {
+        ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) ==
+            PackageManager.PERMISSION_GRANTED
+    }
+
+    var isVerifying by remember { mutableStateOf(false) }
+    var statusText by remember { mutableStateOf("Look at the front camera to unlock PhoneShield") }
+    var statusIsError by remember { mutableStateOf(false) }
+    var imageCapture by remember { mutableStateOf<ImageCapture?>(null) }
+    var lastAttemptMs by remember { mutableLongStateOf(0L) }
+
+    val latestIsVerifying by rememberUpdatedState(isVerifying)
+    val latestOnVerify by rememberUpdatedState(onVerifyCapturedFile)
+    val latestCreateFile by rememberUpdatedState(createCaptureFile)
+
+    val triggerVerification = remember(context) {
+        {
+            val capture = imageCapture
+            if (capture != null && !latestIsVerifying) {
+                isVerifying = true
+                statusIsError = false
+                statusText = "Verifying Owner Face…"
+                val outFile = latestCreateFile()
+                val options = ImageCapture.OutputFileOptions.Builder(outFile).build()
+                capture.takePicture(
+                    options,
+                    ContextCompat.getMainExecutor(context),
+                    object : ImageCapture.OnImageSavedCallback {
+                        override fun onImageSaved(outputFileResults: ImageCapture.OutputFileResults) {
+                            latestOnVerify(outFile.absolutePath) { outcome ->
+                                isVerifying = false
+                                when (outcome) {
+                                    is OwnerVerificationOutcome.OwnerMatched -> {
+                                        statusIsError = false
+                                        statusText = "Owner Verified!"
+                                    }
+                                    is OwnerVerificationOutcome.StrangerDetected -> {
+                                        val pct = (outcome.bestScore * 100f).toInt().coerceIn(0, 100)
+                                        statusIsError = true
+                                        statusText = "Access Denied: Stranger Detected ($pct%)"
+                                    }
+                                    is OwnerVerificationOutcome.CameraObstructed -> {
+                                        statusIsError = true
+                                        statusText = "Camera covered or blocked. Uncover lens to unlock."
+                                    }
+                                    OwnerVerificationOutcome.NoClearFaceDetected -> {
+                                        statusIsError = false
+                                        statusText = "Center your face in clear light and tap Verify"
+                                    }
+                                    OwnerVerificationOutcome.NoProfileEnrolled -> Unit
+                                }
+                            }
+                        }
+
+                        override fun onError(exception: ImageCaptureException) {
+                            isVerifying = false
+                            outFile.delete()
+                            statusIsError = true
+                            statusText = exception.localizedMessage ?: "Front camera capture failed."
+                        }
+                    },
+                )
+            }
+        }
+    }
+
+    val previewView = remember {
+        PreviewView(context).apply {
+            layoutParams = ViewGroup.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT,
+            )
+            scaleType = PreviewView.ScaleType.FILL_CENTER
+        }
+    }
+
+    if (hasCameraPermission) {
+        DisposableEffect(lifecycleOwner) {
+            val cameraProviderFuture = ProcessCameraProvider.getInstance(context)
+            val executor = ContextCompat.getMainExecutor(context)
+            val analysisExecutor = java.util.concurrent.Executors.newSingleThreadExecutor()
+            val detector = FaceDetection.getClient(
+                FaceDetectorOptions.Builder()
+                    .setPerformanceMode(FaceDetectorOptions.PERFORMANCE_MODE_FAST)
+                    .setMinFaceSize(0.18f)
+                    .build()
+            )
+            var provider: ProcessCameraProvider? = null
+            var analysisUseCase: ImageAnalysis? = null
+            var lastAnalyzedMs = 0L
+
+            val listener = Runnable {
+                runCatching {
+                    provider = cameraProviderFuture.get()
+                    if (provider?.hasCamera(CameraSelector.DEFAULT_FRONT_CAMERA) != true) {
+                        statusIsError = true
+                        statusText = "Front camera unavailable."
+                        return@Runnable
+                    }
+                    val preview = Preview.Builder().build().also {
+                        it.surfaceProvider = previewView.surfaceProvider
+                    }
+                    val capture = ImageCapture.Builder()
+                        .setCaptureMode(ImageCapture.CAPTURE_MODE_MINIMIZE_LATENCY)
+                        .build()
+                    val analysis = ImageAnalysis.Builder()
+                        .setBackpressureStrategy(ImageAnalysis.STRATEGY_KEEP_ONLY_LATEST)
+                        .build()
+                    analysis.setAnalyzer(analysisExecutor) { imageProxy ->
+                        val now = SystemClock.elapsedRealtime()
+                        if (now - lastAnalyzedMs < 280L || latestIsVerifying || now - lastAttemptMs < 2400L) {
+                            imageProxy.close()
+                            return@setAnalyzer
+                        }
+                        val inputImage = toAppLockInputImage(imageProxy)
+                        if (inputImage == null) {
+                            imageProxy.close()
+                            return@setAnalyzer
+                        }
+                        lastAnalyzedMs = now
+                        detector.process(inputImage)
+                            .addOnSuccessListener(executor) { faces ->
+                                if (faces.isNotEmpty() && !latestIsVerifying &&
+                                    SystemClock.elapsedRealtime() - lastAttemptMs >= 2400L
+                                ) {
+                                    lastAttemptMs = SystemClock.elapsedRealtime()
+                                    triggerVerification()
+                                }
+                            }
+                            .addOnCompleteListener {
+                                imageProxy.close()
+                            }
+                    }
+                    analysisUseCase = analysis
+                    provider?.unbindAll()
+                    provider?.bindToLifecycle(
+                        lifecycleOwner,
+                        CameraSelector.DEFAULT_FRONT_CAMERA,
+                        preview,
+                        capture,
+                        analysis,
+                    )
+                    imageCapture = capture
+                }.onFailure { err ->
+                    statusIsError = true
+                    statusText = err.localizedMessage ?: "Unable to start Owner Face camera."
+                }
+            }
+            cameraProviderFuture.addListener(listener, executor)
+
+            onDispose {
+                runCatching { analysisUseCase?.clearAnalyzer() }
+                runCatching { provider?.unbindAll() }
+                runCatching { detector.close() }
+                runCatching { analysisExecutor.shutdown() }
+            }
+        }
+    }
+
+    Surface(
+        modifier = Modifier
+            .fillMaxSize()
+            .testTag("owner_face_app_lock_screen"),
+        color = MaterialTheme.colorScheme.background,
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .safeDrawingPadding()
+                .verticalScroll(rememberScrollState())
+                .padding(24.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .widthIn(max = 420.dp),
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(16.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Face,
+                    contentDescription = "Owner Face Lock",
+                    tint = if (statusIsError) securityColors.alertRed else MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.size(40.dp),
+                )
+                Text(
+                    text = "Owner Face Required",
+                    style = MaterialTheme.typography.headlineSmall,
+                    color = MaterialTheme.colorScheme.onBackground,
+                    textAlign = TextAlign.Center,
+                )
+                if (hasCameraPermission) {
+                    Box(
+                        modifier = Modifier
+                            .size(220.dp)
+                            .clip(CircleShape)
+                            .background(NavyAbyss),
+                    ) {
+                        AndroidView(
+                            factory = { previewView },
+                            modifier = Modifier.fillMaxSize(),
+                        )
+                    }
+                }
+                Text(
+                    text = if (hasCameraPermission) {
+                        statusText
+                    } else {
+                        "Camera permission is required to verify the enrolled Owner Face."
+                    },
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = if (statusIsError) securityColors.alertRed else MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                )
+                if (hasCameraPermission) {
+                    Button(
+                        enabled = !isVerifying && imageCapture != null,
+                        onClick = {
+                            lastAttemptMs = SystemClock.elapsedRealtime()
+                            triggerVerification()
+                        },
+                        modifier = Modifier.testTag("owner_face_app_unlock_button"),
+                    ) {
+                        Text(if (isVerifying) "Verifying…" else "Verify Owner Face")
+                    }
+                }
+            }
+        }
+    }
+}
+
+@androidx.annotation.OptIn(ExperimentalGetImage::class)
+private fun toAppLockInputImage(imageProxy: ImageProxy): InputImage? {
+    val mediaImage = imageProxy.image ?: return null
+    return InputImage.fromMediaImage(mediaImage, imageProxy.imageInfo.rotationDegrees)
 }
 
 @Composable
