@@ -378,7 +378,7 @@ class FaceSignatureMatcherTest {
         )
         assertTrue(mirroredMatch is OwnerVerificationOutcome.OwnerMatched)
 
-        // Threshold boundary calibration: rawCos = 0.62 -> score ~0.671 (>= 0.65 pass) vs rawCos = 0.58 -> score ~0.614 (< 0.65 fail)
+        // Threshold boundary calibration: rawCos = 0.69 -> score ~0.673 (>= 0.65 pass) vs rawCos = 0.66 -> score ~0.618 (< 0.65 fail)
         val unitOwner = ownerVec.toFloatArray()
         val unitOrtho = normalizeEmbedding(
             FloatArray(128) { idx -> if (idx % 2 == 0) -0.15f else 1f }
@@ -391,7 +391,7 @@ class FaceSignatureMatcherTest {
         val justAbove = FaceSignatureMatcher.matchFeaturesAgainstTemplates(
             probe = ProbeFaceFeatures(
                 lumaGrid16x16 = FloatArray(FaceSignatureMatcher.VECTOR_LENGTH) { 0.5f },
-                deepEmbedding = blendWithCos(0.62f),
+                deepEmbedding = blendWithCos(0.69f),
             ),
             templates = listOf(decoded),
             threshold = 0.65f,
@@ -401,7 +401,7 @@ class FaceSignatureMatcherTest {
         val justBelow = FaceSignatureMatcher.matchFeaturesAgainstTemplates(
             probe = ProbeFaceFeatures(
                 lumaGrid16x16 = FloatArray(FaceSignatureMatcher.VECTOR_LENGTH) { 0.5f },
-                deepEmbedding = blendWithCos(0.58f),
+                deepEmbedding = blendWithCos(0.66f),
             ),
             templates = listOf(decoded),
             threshold = 0.65f,
@@ -854,10 +854,10 @@ class FaceSignatureMatcherTest {
 
     @Test
     fun `tflite cosine calibration, centroid averaging, 128D folding, and pure deep prioritization work accurately`() {
-        // Calibration mapping: raw cosine 0.50 -> 0.50, 0.605 -> 0.65, 0.78 -> 0.90
-        assertEquals(0.50f, FaceSignatureMatcher.calibrateTfliteCosineScore(0.50f), 0.001f)
-        assertEquals(0.65f, FaceSignatureMatcher.calibrateTfliteCosineScore(0.605f), 0.001f)
-        assertEquals(0.90f, FaceSignatureMatcher.calibrateTfliteCosineScore(0.78f), 0.001f)
+        // Calibration mapping: raw cosine 0.595 -> 0.50, 0.6775 -> 0.65, 0.815 -> 0.90
+        assertEquals(0.50f, FaceSignatureMatcher.calibrateTfliteCosineScore(0.595f), 0.001f)
+        assertEquals(0.65f, FaceSignatureMatcher.calibrateTfliteCosineScore(0.6775f), 0.001f)
+        assertEquals(0.90f, FaceSignatureMatcher.calibrateTfliteCosineScore(0.815f), 0.001f)
 
         // Centroid averaging produces a unit-length L2 vector
         val vecA = normalizeEmbedding(FloatArray(128) { idx -> if (idx == 0) 1f else 0f })
