@@ -560,25 +560,6 @@ fun SettingsScreen(
                                 steps = 7,
                                 modifier = Modifier.testTag("owner_accuracy_threshold_slider"),
                             )
-
-                            FlowRow(
-                                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                verticalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                listOf(
-                                    55 to "55% Relaxed",
-                                    65 to "65% Balanced",
-                                    75 to "75% Strict",
-                                    85 to "85% High",
-                                ).forEach { (preset, label) ->
-                                    FilterChip(
-                                        selected = prefs.ownerMatchThresholdPercent == preset,
-                                        onClick = { viewModel.setOwnerMatchThresholdPercent(preset) },
-                                        label = { Text(label) },
-                                        modifier = Modifier.testTag("owner_accuracy_preset_$preset"),
-                                    )
-                                }
-                            }
                         }
 
                         HorizontalDivider(color = securityColors.cardBorder)

@@ -806,7 +806,7 @@ class UnlockMonitoringCoordinator @Inject constructor(
                                 allPaths.forEach { environment.deleteFileIfExists(it) }
                             }
                             attempts++
-                            delay(BURST_RETRY_DELAY_MILLIS)
+                            delay(if (isNoFaceOrObstructed) 600L else BURST_RETRY_DELAY_MILLIS)
                             continue
                         }
 
