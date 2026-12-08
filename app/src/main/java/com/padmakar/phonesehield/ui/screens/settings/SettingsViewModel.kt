@@ -594,20 +594,18 @@ class SettingsViewModel @Inject constructor(
             }
             feedbackFlow.value = when (outcome) {
                 is OwnerVerificationOutcome.OwnerMatched -> {
-                    val pct = (outcome.bestScore * 100f).roundToInt()
                     val extra = if (outcome.additionalUnknownFacesCount > 0) {
                         " (${outcome.additionalUnknownFacesCount} other clear face(s) in frame)"
                     } else {
                         ""
                     }
-                    "ML Match Passed: $pct% owner similarity (>= $thresholdPercent% threshold)$extra."
+                    "Owner Face Verified$extra."
                 }
                 is OwnerVerificationOutcome.StrangerDetected -> {
-                    val pct = (outcome.bestScore * 100f).roundToInt()
                     if (outcome.ownerPresentInStrictMode) {
-                        "Strict Policy Alert: ${outcome.unknownFacesCount} unrecognized face(s) alongside owner ($pct% < $thresholdPercent%)."
+                        "Strict Policy Alert: ${outcome.unknownFacesCount} unrecognized face(s) alongside owner."
                     } else {
-                        "ML Match Failed (Stranger): $pct% similarity (< $thresholdPercent% threshold)."
+                        "Verification Failed: Stranger Detected."
                     }
                 }
                 is OwnerVerificationOutcome.CameraObstructed ->

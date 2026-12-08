@@ -125,11 +125,9 @@ class MainViewModel @Inject constructor(
                 }
                 is OwnerVerificationOutcome.StrangerDetected -> {
                     val now = System.currentTimeMillis()
-                    val pct = (outcome.bestScore * 100f).toInt().coerceIn(0, 100)
-                    val reqPct = (threshold * 100f).toInt().coerceIn(50, 90)
                     val event = SecurityEvent(
                         title = "Unauthorized App Access Attempt",
-                        description = "Unrecognized face ($pct% < $reqPct%) tried to open PhoneShield.",
+                        description = "Unrecognized face tried to open PhoneShield.",
                         eventType = EventType.INTRUDER_CAPTURE,
                         detectionMethod = DetectionMethod.DETECTED,
                         severity = EventSeverity.HIGH,
@@ -137,11 +135,11 @@ class MainViewModel @Inject constructor(
                         timestampMillis = now,
                         captureStatus = CaptureStatus.CAPTURED,
                         photoPath = filePath,
-                        metadataNote = "App lock stranger attempt ($pct% < $reqPct%)",
+                        metadataNote = "App lock stranger attempt",
                     )
                     val photo = IntruderPhoto(
                         filePath = filePath,
-                        triggerReason = "PhoneShield App Lock Stranger ($pct%)",
+                        triggerReason = "PhoneShield App Lock Stranger",
                         failedAttemptsCount = 0,
                         capturedWithConsent = true,
                         timestampMillis = now,

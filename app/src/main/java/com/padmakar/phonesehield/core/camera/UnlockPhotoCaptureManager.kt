@@ -941,24 +941,24 @@ class UnlockMonitoringCoordinator @Inject constructor(
                             } else {
                                 "Device Unlocked (Owner Verified)"
                             },
-                            description = "Owner face verified ($scorePct% ≥ $thresholdPercent% threshold) and photo saved because Ignore Owner Unlocks is disabled.",
+                            description = "Owner face verified and photo saved because Ignore Owner Unlocks is disabled.",
                             eventType = if (hasRecentFailedAuth) EventType.INTRUDER_CAPTURE else EventType.DEVICE_UNLOCK,
                             severity = if (hasRecentFailedAuth) EventSeverity.HIGH else EventSeverity.INFO,
-                            triggerReason = "Unlock Capture ($scorePct% owner match)",
+                            triggerReason = "Unlock Capture (Owner Verified)",
                             failedAttemptsCount = if (hasRecentFailedAuth) 1 else 0,
-                            metadataNote = "ML Face Accuracy: $scorePct% (Required: $thresholdPercent% • Frames: $framesCount)",
+                            metadataNote = "Owner Face Verified • Frames: $framesCount",
                             notifyUser = hasRecentFailedAuth,
                             prefs = prefs,
                         )
                     } else if (othersCount > 0) {
                         allPaths.forEach { environment.deleteFileIfExists(it) }
-                        val infoNote = "additionalUnknownFacesCount=$othersCount; ownerScore=$scorePct%; threshold=$thresholdPercent%; frames=$framesCount; policy=${policy.name}"
+                        val infoNote = "additionalUnknownFacesCount=$othersCount; frames=$framesCount; policy=${policy.name}"
                         recordInformationalUnlockEvent(
                             timestampMillis = timestampMillis,
                             eventType = EventType.OWNER_VERIFIED_WITH_OTHERS,
                             status = CaptureStatus.SKIPPED,
                             title = "Owner Verified (With $othersCount Other${if (othersCount == 1) "" else "s"})",
-                            description = "Enrolled owner face recognized ($scorePct% ≥ $thresholdPercent% threshold) alongside $othersCount unrecognized clear face(s). Unlock permitted under ${policy.label}; no intruder photo saved.",
+                            description = "Enrolled owner face recognized alongside $othersCount unrecognized clear face(s). Unlock permitted under ${policy.label}; no intruder photo saved.",
                             reason = infoNote,
                         )
                     } else {
@@ -967,8 +967,8 @@ class UnlockMonitoringCoordinator @Inject constructor(
                             timestampMillis = timestampMillis,
                             status = CaptureStatus.SKIPPED,
                             title = "Owner Unlock Verified",
-                            description = "Enrolled owner face recognized ($scorePct% ML accuracy ≥ $thresholdPercent% threshold across $framesCount frame(s)). Intruder alert and vault photo were suppressed.",
-                            reason = "Owner recognized ($scorePct% ≥ $thresholdPercent% accuracy across $framesCount frame(s)) — alert suppressed.",
+                            description = "Enrolled owner face recognized across $framesCount frame(s). Intruder alert and vault photo were suppressed.",
+                            reason = "Owner recognized across $framesCount frame(s) — alert suppressed.",
                         )
                     }
                 }
@@ -994,13 +994,13 @@ class UnlockMonitoringCoordinator @Inject constructor(
                             "Stranger Unlock Detected"
                         },
                         description = if (finalOutcome.ownerPresentInStrictMode) {
-                            "Strict multi-face policy detected ${finalOutcome.unknownFacesCount} unrecognized face(s) alongside the owner ($scorePct% < $thresholdPercent% threshold)."
+                            "Strict multi-face policy detected ${finalOutcome.unknownFacesCount} unrecognized face(s) alongside the owner."
                         } else {
-                            "Device unlocked by an unrecognized face ($scorePct% best ML match across $framesCount burst frame(s) < $thresholdPercent% accuracy threshold)."
+                            "Device unlocked by an unrecognized face across $framesCount burst frame(s)."
                         },
                         eventType = EventType.INTRUDER_CAPTURE,
                         severity = EventSeverity.HIGH,
-                        triggerReason = "Stranger Unlock ($scorePct% ML match < $thresholdPercent%$strictSuffix)",
+                        triggerReason = "Stranger Unlock Detected$strictSuffix",
                         failedAttemptsCount = if (hasRecentFailedAuth) 1 else 0,
                         metadataNote = "ML Face Accuracy: $scorePct% (Required: $thresholdPercent% • Frames: $framesCount$strictSuffix)",
                         notifyUser = true,
@@ -1290,20 +1290,19 @@ class UnlockMonitoringCoordinator @Inject constructor(
                             lastOwnerVerifiedAtMillis = timestampMillis
                             alertNotifier.stopAlarmOnOwnerVerified()
                             preferencesRepository.setLastFailedAuthAtMillis(0L)
-                            val scorePct = (pooledOutcome.bestScore * 100f).toInt().coerceIn(0, 100)
                             if (prefs.ignoreOwnerUnlocksEnabled) {
                                 allPaths.forEach { environment.deleteFileIfExists(it) }
                                 val event = SecurityEvent(
                                     title = "Failed Auth Attempt (Owner Verified)",
-                                    description = "Failed unlock attempt (#$failedCount) matched enrolled Owner Face ($scorePct% ≥ $thresholdPercent%). Alarm and intruder alert suppressed.",
+                                    description = "Failed unlock attempt (#$failedCount) matched enrolled Owner Face. Alarm and intruder alert suppressed.",
                                     eventType = EventType.FAILED_AUTH,
                                     detectionMethod = DetectionMethod.DETECTED,
                                     severity = EventSeverity.INFO,
                                     sourceModule = "DeviceAdminReceiver",
                                     timestampMillis = timestampMillis,
                                     captureStatus = CaptureStatus.SKIPPED,
-                                    captureFailureReason = "Owner verified ($scorePct%) — siren and intruder photo suppressed.",
-                                    metadataNote = "$metadata • Owner verified ($scorePct%)",
+                                    captureFailureReason = "Owner verified — siren and intruder photo suppressed.",
+                                    metadataNote = "$metadata • Owner verified",
                                 )
                                 val id = securityRepository.recordSecurityEvent(event)
                                 return@withLock event.copy(id = id)
@@ -1312,7 +1311,7 @@ class UnlockMonitoringCoordinator @Inject constructor(
                                 allPaths.filterNot { it == keepPath }.forEach { environment.deleteFileIfExists(it) }
                                 val event = SecurityEvent(
                                     title = "Failed Auth Attempt (Owner Verified)",
-                                    description = "Failed unlock attempt (#$failedCount) matched enrolled Owner Face ($scorePct% ≥ $thresholdPercent%). Photo saved without alarm.",
+                                    description = "Failed unlock attempt (#$failedCount) matched enrolled Owner Face. Photo saved without alarm.",
                                     eventType = EventType.FAILED_AUTH,
                                     detectionMethod = DetectionMethod.DETECTED,
                                     severity = EventSeverity.INFO,
@@ -1320,7 +1319,7 @@ class UnlockMonitoringCoordinator @Inject constructor(
                                     timestampMillis = timestampMillis,
                                     captureStatus = CaptureStatus.CAPTURED,
                                     photoPath = keepPath,
-                                    metadataNote = "$metadata • Owner verified ($scorePct%)",
+                                    metadataNote = "$metadata • Owner verified",
                                 )
                                 val photo = IntruderPhoto(
                                     filePath = keepPath,
@@ -1346,10 +1345,7 @@ class UnlockMonitoringCoordinator @Inject constructor(
                         val keepPath = selectedPath ?: allPaths.first()
                         allPaths.filterNot { it == keepPath }.forEach { environment.deleteFileIfExists(it) }
                         val verificationDetail = when (pooledOutcome) {
-                            is OwnerVerificationOutcome.StrangerDetected -> {
-                                val pct = (pooledOutcome.bestScore * 100f).toInt().coerceIn(0, 100)
-                                "Stranger detected ($pct% < $thresholdPercent%)"
-                            }
+                            is OwnerVerificationOutcome.StrangerDetected -> "Stranger detected"
                             is OwnerVerificationOutcome.CameraObstructed -> pooledOutcome.reason
                             else -> "Owner face not verified"
                         }
@@ -1700,28 +1696,26 @@ class UnlockMonitoringCoordinator @Inject constructor(
                         burstResult.filePaths.forEach { environment.deleteFileIfExists(it) }
                         lastOwnerVerifiedAtMillis = timestampMillis
                         alertNotifier.stopAlarmOnOwnerVerified()
-                        val scorePct = (pooledOutcome.bestScore * 100f).toInt().coerceIn(0, 100)
                         return@withLock recordChargerEvent(
                             timestampMillis = timestampMillis,
                             severity = EventSeverity.INFO,
                             title = "Charger Unplugged (Owner Verified)",
-                            description = "Charger disconnected while Owner Face matched ($scorePct%). Anti-theft alarm suppressed.",
+                            description = "Charger disconnected while Owner Face matched. Anti-theft alarm suppressed.",
                             captureStatus = CaptureStatus.SKIPPED,
-                            metadataNote = "Owner verified ($scorePct%); alarm suppressed",
+                            metadataNote = "Owner verified; alarm suppressed",
                         )
                     }
 
                     is OwnerVerificationOutcome.StrangerDetected -> {
                         val keepPath = selectedPath ?: burstResult.filePaths.first()
                         burstResult.filePaths.filterNot { it == keepPath }.forEach { environment.deleteFileIfExists(it) }
-                        val scorePct = (pooledOutcome.bestScore * 100f).toInt().coerceIn(0, 100)
                         return@withLock saveChargerIntruderEvent(
                             filePath = keepPath,
                             timestampMillis = timestampMillis,
                             title = "Intruder Unplugged Charger",
-                            description = "Power disconnected by an unrecognized person ($scorePct% owner match). Photo saved and anti-theft siren sounded.",
-                            triggerReason = "Stranger Unplugged Charger ($scorePct% ML match)",
-                            metadataNote = "Stranger detected on charger unplug ($scorePct%)",
+                            description = "Power disconnected by an unrecognized person. Photo saved and anti-theft siren sounded.",
+                            triggerReason = "Stranger Unplugged Charger",
+                            metadataNote = "Stranger detected on charger unplug",
                             prefs = prefs,
                         )
                     }

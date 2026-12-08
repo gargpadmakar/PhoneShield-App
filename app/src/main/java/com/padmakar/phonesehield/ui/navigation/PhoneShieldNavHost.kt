@@ -50,7 +50,9 @@ import androidx.compose.material.icons.filled.Face
 import androidx.compose.material.icons.filled.Fingerprint
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.StopCircle
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Badge
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -67,12 +69,14 @@ import androidx.compose.material3.NavigationRailItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -351,15 +355,18 @@ private fun OwnerFaceAppLockScreen(
     var statusIsError by remember { mutableStateOf(false) }
     var imageCapture by remember { mutableStateOf<ImageCapture?>(null) }
     var lastAttemptMs by remember { mutableLongStateOf(0L) }
+    var strangerAttempts by remember { mutableIntStateOf(0) }
+    var showStrangerPopup by remember { mutableStateOf(false) }
 
     val latestIsVerifying by rememberUpdatedState(isVerifying)
+    val latestShowStrangerPopup by rememberUpdatedState(showStrangerPopup)
     val latestOnVerify by rememberUpdatedState(onVerifyCapturedFile)
     val latestCreateFile by rememberUpdatedState(createCaptureFile)
 
     val triggerVerification = remember(context) {
         {
             val capture = imageCapture
-            if (capture != null && !latestIsVerifying) {
+            if (capture != null && !latestIsVerifying && !latestShowStrangerPopup) {
                 isVerifying = true
                 statusIsError = false
                 statusText = "Verifying Owner Face…"
@@ -374,13 +381,19 @@ private fun OwnerFaceAppLockScreen(
                                 isVerifying = false
                                 when (outcome) {
                                     is OwnerVerificationOutcome.OwnerMatched -> {
+                                        strangerAttempts = 0
+                                        showStrangerPopup = false
                                         statusIsError = false
                                         statusText = "Owner Verified!"
                                     }
                                     is OwnerVerificationOutcome.StrangerDetected -> {
-                                        val pct = (outcome.bestScore * 100f).toInt().coerceIn(0, 100)
+                                        val nextCount = strangerAttempts + 1
+                                        strangerAttempts = nextCount
                                         statusIsError = true
-                                        statusText = "Access Denied: Stranger Detected ($pct%)"
+                                        statusText = "Access Denied: Stranger Detected ($nextCount/3)"
+                                        if (nextCount >= 3) {
+                                            showStrangerPopup = true
+                                        }
                                     }
                                     is OwnerVerificationOutcome.CameraObstructed -> {
                                         statusIsError = true
@@ -451,7 +464,11 @@ private fun OwnerFaceAppLockScreen(
                         .build()
                     analysis.setAnalyzer(analysisExecutor) { imageProxy ->
                         val now = SystemClock.elapsedRealtime()
-                        if (now - lastAnalyzedMs < 280L || latestIsVerifying || now - lastAttemptMs < 2400L) {
+                        if (now - lastAnalyzedMs < 280L ||
+                            latestIsVerifying ||
+                            latestShowStrangerPopup ||
+                            now - lastAttemptMs < 2400L
+                        ) {
                             imageProxy.close()
                             return@setAnalyzer
                         }
@@ -570,6 +587,27 @@ private fun OwnerFaceAppLockScreen(
                 }
             }
         }
+    }
+
+    if (showStrangerPopup) {
+        AlertDialog(
+            onDismissRequest = { showStrangerPopup = false },
+            title = { Text("Stranger Detected") },
+            text = {
+                Text("3 unauthorized attempts detected on the Owner Face Gate. Access is restricted to the registered Owner.")
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        strangerAttempts = 0
+                        showStrangerPopup = false
+                        lastAttemptMs = SystemClock.elapsedRealtime()
+                    },
+                ) {
+                    Text("OK")
+                }
+            },
+        )
     }
 }
 
