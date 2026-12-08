@@ -267,13 +267,13 @@ class CameraXUnlockPhotoCapturer @Inject constructor(
                 }
             }
 
-            // Wait for Camera2 repeating 3A pipeline to deliver at least 4 frames (or max 650ms) so AE/AWB converges
+            // Wait for Camera2 repeating 3A pipeline to deliver at least 2 frames (or max 350ms) so AE/AWB converges quickly
             var waited = 0L
-            while (framesArrived.get() < 4 && waited < 650L) {
+            while (framesArrived.get() < 2 && waited < 350L) {
                 delay(25L)
                 waited += 25L
             }
-            delay(180L)
+            delay(80L)
 
             var lastNonSuccess: UnlockCaptureAttemptResult? = null
             for (frameIdx in 0 until maxFrames) {
@@ -869,21 +869,30 @@ class UnlockMonitoringCoordinator @Inject constructor(
                         )
                     }
                     return@withLock when (val failure = lastBurstError) {
-                        is UnlockBurstCaptureResult.Unavailable -> recordNonCapturedUnlock(
-                            timestampMillis = timestampMillis,
-                            status = CaptureStatus.PHOTO_UNAVAILABLE,
-                            reason = failure.reason,
-                        )
-                        is UnlockBurstCaptureResult.Failed -> recordNonCapturedUnlock(
-                            timestampMillis = timestampMillis,
-                            status = CaptureStatus.FAILED,
-                            reason = failure.reason,
-                        )
-                        else -> recordNonCapturedUnlock(
-                            timestampMillis = timestampMillis,
-                            status = CaptureStatus.PHOTO_UNAVAILABLE,
-                            reason = "No clear face detected across unlock verification retries.",
-                        )
+                        is UnlockBurstCaptureResult.Unavailable -> {
+                            lastCaptureAttemptMillis = 0L
+                            recordNonCapturedUnlock(
+                                timestampMillis = timestampMillis,
+                                status = CaptureStatus.PHOTO_UNAVAILABLE,
+                                reason = failure.reason,
+                            )
+                        }
+                        is UnlockBurstCaptureResult.Failed -> {
+                            lastCaptureAttemptMillis = 0L
+                            recordNonCapturedUnlock(
+                                timestampMillis = timestampMillis,
+                                status = CaptureStatus.FAILED,
+                                reason = failure.reason,
+                            )
+                        }
+                        else -> {
+                            lastCaptureAttemptMillis = 0L
+                            recordNonCapturedUnlock(
+                                timestampMillis = timestampMillis,
+                                status = CaptureStatus.PHOTO_UNAVAILABLE,
+                                reason = "No clear face detected across unlock verification retries.",
+                            )
+                        }
                     }
                 }
             }
